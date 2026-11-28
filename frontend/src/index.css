@@ -6,19 +6,19 @@
   color-scheme: light dark;
 
   --tv-bg-light: #f6f8fb;
-  --tv-bg-dark: #0b0e14;
+  --tv-bg-dark: #000000;
   --tv-surface-light: #ffffff;
-  --tv-surface-dark: #111720;
+  --tv-surface-dark: #000000;
   --tv-elevated-light: #eef2f7;
-  --tv-elevated-dark: #171f2a;
+  --tv-elevated-dark: #0e0e0e;
   --tv-hover-light: #eef2f7;
-  --tv-hover-dark: #171f2a;
+  --tv-hover-dark: #161616;
   --tv-border-light: #e2e8f0;
-  --tv-border-dark: #26303d;
+  --tv-border-dark: #262626;
   --tv-text-light: #0f172a;
-  --tv-text-dark: #e8ecf2;
+  --tv-text-dark: #f4f4f5;
   --tv-muted-light: #64748b;
-  --tv-muted-dark: #929dad;
+  --tv-muted-dark: #9ca3af;
 
   --tv-bg: var(--tv-bg-dark);
   --tv-surface: var(--tv-surface-dark);
@@ -27,8 +27,8 @@
   --tv-border: var(--tv-border-dark);
   --tv-text: var(--tv-text-dark);
   --tv-muted: var(--tv-muted-dark);
-  --tv-scrollbar-track: #0b0e14;
-  --tv-scrollbar-thumb: #26303d;
+  --tv-scrollbar-track: #000000;
+  --tv-scrollbar-thumb: #2b2b2b;
 
   --tv-green: #12a88f;
   --tv-red: #dc4c5a;
@@ -55,8 +55,8 @@
     --tv-border: light-dark(var(--tv-border-light), var(--tv-border-dark));
     --tv-text: light-dark(var(--tv-text-light), var(--tv-text-dark));
     --tv-muted: light-dark(var(--tv-muted-light), var(--tv-muted-dark));
-    --tv-scrollbar-track: light-dark(#f1f5f9, #0b0e14);
-    --tv-scrollbar-thumb: light-dark(#cbd5e1, #26303d);
+    --tv-scrollbar-track: light-dark(#f1f5f9, #000000);
+    --tv-scrollbar-thumb: light-dark(#cbd5e1, #2b2b2b);
   }
 
   &:has(> head > meta[name="color-scheme"][content="dark"]) {
@@ -95,17 +95,34 @@ body,
   min-block-size: 100dvh;
   background-color: var(--tv-bg);
   color: var(--tv-text);
-  font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Trebuchet MS", sans-serif;
+  font-family: "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size-adjust: from-font;
+  line-height: 1.45;
+  font-feature-settings: "kern" 1, "liga" 1;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 .font-mono {
-  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size-adjust: from-font;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" on, "lnum" on;
+}
+
+@media (forced-colors: active) {
+  :root {
+    --tv-bg: Canvas;
+    --tv-surface: Canvas;
+    --tv-elevated: Canvas;
+    --tv-hover: Highlight;
+    --tv-border: ButtonBorder;
+    --tv-text: CanvasText;
+    --tv-muted: GrayText;
+  }
 }
 
 /* Form validation feedback strictly after user interaction */

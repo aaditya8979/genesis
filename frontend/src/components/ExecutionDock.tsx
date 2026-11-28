@@ -55,8 +55,8 @@ const ACTION_META: Record<
     label: "SHORT",
     verb: "Short",
     hint: "Profit if price drops. 100% escrow; auto-covers at +80%.",
-    tabActiveClass: "bg-[#D99A38] text-[#0B0E14]",
-    submitClass: "bg-[#D99A38] hover:bg-[#C2872C] text-[#0B0E14]",
+    tabActiveClass: "bg-[#D99A38] text-black",
+    submitClass: "bg-[#D99A38] hover:bg-[#C2872C] text-black",
   },
   COVER: {
     label: "COVER",

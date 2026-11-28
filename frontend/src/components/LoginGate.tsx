@@ -50,7 +50,7 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
   };
 
   return (
-    <div className="relative min-h-[100dvh] w-full overflow-x-hidden bg-[#080c15] text-[var(--tv-text)] flex flex-col justify-center items-center px-4 py-8">
+    <div className="relative min-h-[100dvh] w-full overflow-x-hidden bg-black text-[var(--tv-text)] flex flex-col justify-center items-center px-4 py-8">
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 bg-cover bg-center bg-no-repeat"
@@ -58,7 +58,7 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[#080d18]/55"
+        className="pointer-events-none absolute inset-0 bg-black/65"
       />
       <div className="relative z-10 w-full max-w-md bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-2xl p-7 shadow-2xl">
         <div className="flex items-center justify-between mb-6">

@@ -65,12 +65,12 @@ const MIN_HANDLE_PCT = 6;
 
 const CHART_PALETTE = {
   dark: {
-    bg: "#0B0E14",
-    text: "#929DAD",
-    grid: "rgba(232, 236, 242, 0.035)",
-    border: "#26303D",
-    crosshair: "#4A5668",
-    crosshairLabel: "#171F2A",
+    bg: "#000000",
+    text: "#9CA3AF",
+    grid: "rgba(255, 255, 255, 0.045)",
+    border: "#262626",
+    crosshair: "#525252",
+    crosshairLabel: "#141414",
   },
   light: {
     bg: "#F6F8FB",
@@ -252,7 +252,7 @@ export function CandlestickChart() {
       layout: {
         background: { type: ColorType.Solid, color: pal.bg },
         textColor: pal.text,
-        fontFamily: '"IBM Plex Mono", "Trebuchet MS", sans-serif',
+        fontFamily: '"JetBrains Mono Variable", ui-monospace, Menlo, monospace',
         fontSize: 11,
       },
       localization: {
