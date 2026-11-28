@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
-import { Search } from "lucide-react";
-import { getSymbolBadgeColor } from "../lib/theme";
+import { ListFilter, Search, X } from "lucide-react";
 import { useMarketStore } from "../store/useMarketStore";
+import { CompanyIcon } from "./CompanyIcon";
 
 type SortMode = "DEFAULT" | "GAINERS" | "LOSERS" | "VOLUME";
 
@@ -12,7 +12,17 @@ export function WatchlistSidebar() {
   const stocksOrder = useMarketStore((s) => s.stocksOrder);
   const stocks = useMarketStore((s) => s.stocks);
   const selectedSymbol = useMarketStore((s) => s.selectedSymbol);
+  const holdings = useMarketStore((s) => s.portfolio?.holdings);
   const setSelectedSymbol = useMarketStore((s) => s.setSelectedSymbol);
+
+  const heldSidesBySymbol = useMemo(() => {
+    const map: Record<string, "L" | "S" | "L/S"> = {};
+    for (const h of holdings ?? []) {
+      const code = h.position_type === "LONG" ? "L" : "S";
+      map[h.symbol] = map[h.symbol] && map[h.symbol] !== code ? "L/S" : code;
+    }
+    return map;
+  }, [holdings]);
 
   const filteredList = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -35,116 +45,142 @@ export function WatchlistSidebar() {
   }, [stocksOrder, stocks, query, sortMode]);
 
   return (
-    <section className="bg-[var(--tv-bg)] flex flex-col min-w-0 min-h-0 h-full overflow-hidden">
-      {/* Header + Compact Search & Sort */}
-      <div className="px-3 py-2 border-b border-[var(--tv-border)] space-y-2 shrink-0">
+    <section className="bg-[var(--tv-surface)] flex flex-col min-w-0 min-h-0 h-full overflow-hidden">
+      {/* Header + Filters + Search */}
+      <div className="px-3.5 pt-2.5 pb-2 border-b border-[var(--tv-border)] space-y-1.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-[var(--tv-text)]">Watchlist</span>
-          <div className="flex items-center gap-0.5 text-[10px] font-semibold">
-            {(["DEFAULT", "GAINERS", "LOSERS", "VOLUME"] as SortMode[]).map((mode) => (
+          <div className="flex items-center gap-1.5">
+            <ListFilter className="w-3.5 h-3.5 text-[var(--tv-muted)]" strokeWidth={1.75} />
+            <span className="text-xs font-semibold text-[var(--tv-text)]">Watchlist</span>
+            <span className="text-[10px] font-mono text-[var(--tv-muted)] tabular-nums">
+              {filteredList.length}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-0.5 p-0.5 rounded-md bg-[var(--tv-bg)] border border-[var(--tv-border)] text-[10px] font-medium">
+            {(
+              [
+                { id: "DEFAULT", label: "All", title: "All Stocks" },
+                { id: "GAINERS", label: "Top+", title: "Top Gainers" },
+                { id: "LOSERS", label: "Top-", title: "Top Losers" },
+                { id: "VOLUME", label: "Vol", title: "Highest Volume" },
+              ] as const
+            ).map((mode) => (
               <button
-                key={mode}
+                key={mode.id}
                 type="button"
-                onClick={() => setSortMode(mode)}
-                className={`px-1.5 py-0.5 rounded transition-colors ${
-                  sortMode === mode
-                    ? "bg-[#2962FF]/15 text-[#2962FF]"
-                    : "text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-hover)]"
+                title={mode.title}
+                onClick={() => setSortMode(mode.id)}
+                className={`px-2 py-0.5 rounded transition-colors ${
+                  sortMode === mode.id
+                    ? "bg-[var(--tv-elevated)] text-[#5689E8] font-semibold"
+                    : "text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
                 }`}
               >
-                {mode === "DEFAULT" ? "ALL" : mode === "GAINERS" ? "TOP+" : mode === "LOSERS" ? "TOP-" : "VOL"}
+                {mode.label}
               </button>
             ))}
           </div>
         </div>
 
         <div className="relative">
-          <Search className="w-3.5 h-3.5 text-[var(--tv-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <Search className="w-3.5 h-3.5 text-[var(--tv-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" strokeWidth={1.75} />
           <input
+            id="watchlist-search"
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter ticker or sector..."
+            placeholder="Search symbol or sector..."
+            aria-label="Filter watchlist"
             enterKeyHint="search"
-            className="w-full pl-8 pr-2.5 py-1 rounded bg-[var(--tv-surface)] border border-[var(--tv-border)] text-xs text-[var(--tv-text)] placeholder-[var(--tv-muted)] focus:outline-none focus:border-[#2962FF]"
+            className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-xs text-[var(--tv-text)] placeholder-[var(--tv-muted)] focus:outline-none focus:border-[#5689E8] transition-colors"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Clear filter"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
+            >
+              <X className="w-3.5 h-3.5" strokeWidth={1.75} />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* TradingView Columns Header */}
-      <div className="grid grid-cols-[1fr_70px_62px_62px] px-3 py-1.5 border-b border-[var(--tv-border)] text-[10px] font-medium text-[var(--tv-muted)] shrink-0">
-        <span>Symbol</span>
-        <span className="text-right">Last</span>
-        <span className="text-right">Chg</span>
-        <span className="text-right">Chg%</span>
-      </div>
+      {/* Watchlist Rows with Unique Company Icons */}
+      <div className="flex-1 overflow-y-auto scroller p-1.5 space-y-0.5">
+        {filteredList.length === 0 ? (
+          <div className="px-3 py-8 text-center text-xs text-[var(--tv-muted)]">
+            No stocks match "{query.trim()}".
+          </div>
+        ) : (
+          filteredList.map((st) => {
+            const isSelected = st.symbol === selectedSymbol;
+            const isUp = st.change_pct >= 0;
+            const absChg = st.price - st.base_price;
+            const heldCode = heldSidesBySymbol[st.symbol];
 
-      {/* Dense Watchlist Rows */}
-      <div className="flex-1 overflow-y-auto scroller divide-y divide-[var(--tv-border)]/45">
-        {filteredList.map((st) => {
-          const isSelected = st.symbol === selectedSymbol;
-          const isUp = st.change_pct >= 0;
-          const absChg = st.price - st.base_price;
-          const flashClass =
-            st.tick_delta_pct > 0 ? "tick-flash-up" : st.tick_delta_pct < 0 ? "tick-flash-down" : "";
-          const badgeColor = getSymbolBadgeColor(st.symbol);
-
-          return (
-            <button
-              key={st.symbol}
-              type="button"
-              onClick={() => setSelectedSymbol(st.symbol)}
-              className={`w-full px-3 py-1.5 grid grid-cols-[1fr_70px_62px_62px] items-center text-left transition-colors ${flashClass} ${
-                isSelected
-                  ? "bg-[#2962FF]/10 border-l-2 border-l-[#2962FF]"
-                  : "hover:bg-[var(--tv-hover)]/70"
-              }`}
-            >
-              <div className="flex items-center gap-2 min-w-0 pr-1">
-                <span
-                  className="w-4 h-4 rounded-full text-[8px] font-bold text-white flex items-center justify-center shrink-0"
-                  style={{ backgroundColor: badgeColor }}
-                >
-                  {st.symbol.slice(0, 2)}
-                </span>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1">
-                    <span className="font-mono font-semibold text-xs text-[var(--tv-text)] truncate">
-                      {st.symbol}
-                    </span>
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        isUp ? "bg-[#089981]" : "bg-[#F23645]"
-                      }`}
-                    />
+            return (
+              <button
+                key={st.symbol}
+                type="button"
+                onClick={() => setSelectedSymbol(st.symbol)}
+                className={`w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2.5 text-left transition-colors ${
+                  isSelected
+                    ? "bg-[var(--tv-elevated)] ring-1 ring-[#5689E8]/50"
+                    : "hover:bg-[var(--tv-elevated)]/55"
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <CompanyIcon
+                    symbol={st.symbol}
+                    companyName={st.company_name}
+                    sector={st.sector}
+                    size="md"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`font-mono text-[13px] tracking-tight truncate ${
+                          isSelected ? "font-bold text-[#5689E8]" : "font-semibold text-[var(--tv-text)]"
+                        }`}
+                      >
+                        {st.symbol}
+                      </span>
+                      {heldCode && (
+                        <span
+                          title={`Open ${heldCode === "L" ? "LONG" : heldCode === "S" ? "SHORT" : "LONG & SHORT"} position`}
+                          className="px-1 rounded text-[9px] font-mono font-semibold bg-[var(--tv-bg)] text-[var(--tv-muted)] border border-[var(--tv-border)] shrink-0"
+                        >
+                          {heldCode}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[var(--tv-muted)] truncate leading-tight mt-0.5">
+                      {st.company_name || st.sector}
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <span className="text-right font-mono text-xs font-semibold text-[var(--tv-text)] tabular-nums">
-                {st.price.toFixed(2)}
-              </span>
-
-              <span
-                className={`text-right font-mono text-[11px] tabular-nums ${
-                  isUp ? "text-[#089981]" : "text-[#F23645]"
-                }`}
-              >
-                {absChg >= 0 ? "+" : ""}
-                {absChg.toFixed(2)}
-              </span>
-
-              <span
-                className={`text-right font-mono text-[11px] font-medium tabular-nums ${
-                  isUp ? "text-[#089981]" : "text-[#F23645]"
-                }`}
-              >
-                {isUp ? "+" : ""}
-                {st.change_pct.toFixed(2)}%
-              </span>
-            </button>
-          );
-        })}
+                <div className="text-right shrink-0">
+                  <div className="font-mono text-[13px] font-semibold text-[var(--tv-text)] tabular-nums leading-tight">
+                    ₹{st.price.toFixed(2)}
+                  </div>
+                  <div
+                    className={`font-mono text-[11px] font-medium tabular-nums leading-tight mt-0.5 ${
+                      isUp ? "text-[#12A88F]" : "text-[#DC4C5A]"
+                    }`}
+                  >
+                    {absChg >= 0 ? "+" : ""}
+                    {absChg.toFixed(2)} ({isUp ? "+" : ""}
+                    {st.change_pct.toFixed(2)}%)
+                  </div>
+                </div>
+              </button>
+            );
+          })
+        )}
       </div>
     </section>
   );
