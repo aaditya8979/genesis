@@ -50,8 +50,17 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
   };
 
   return (
-    <div className="min-h-[100dvh] bg-[var(--tv-bg)] text-[var(--tv-text)] flex flex-col justify-center items-center px-4 py-8">
-      <div className="w-full max-w-md bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-2xl p-7 shadow-2xl">
+    <div className="relative min-h-[100dvh] w-full overflow-x-hidden bg-[#080c15] text-[var(--tv-text)] flex flex-col justify-center items-center px-4 py-8">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-cover bg-center bg-no-repeat"
+        style={{ backgroundImage: "url('/genesis-trading-bg.jpg')" }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[#080d18]/55"
+      />
+      <div className="relative z-10 w-full max-w-md bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-2xl p-7 shadow-2xl">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-[#2962FF]/15 border border-[#2962FF]/35 flex items-center justify-center text-[#2962FF]">

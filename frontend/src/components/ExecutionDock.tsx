@@ -1,18 +1,79 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Lock, ShieldAlert, Sparkles } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
+  BarChart3,
+  Briefcase,
+  CheckCircle2,
+  Compass,
+  Crosshair,
+  Info,
+  Lock,
+  Minus,
+  Percent,
+  Plus,
+  Shield,
+  ShieldAlert,
+  SlidersHorizontal,
+  Tag,
+  XCircle,
+} from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "../lib/gateway";
-import { getSymbolBadgeColor } from "../lib/theme";
 import { PreferredOrderSide, useMarketStore } from "../store/useMarketStore";
+import { CompanyIcon } from "./CompanyIcon";
 
 type InspectorTab = "TRADE" | "STATS";
+
+const ACTION_META: Record<
+  PreferredOrderSide,
+  {
+    label: string;
+    verb: string;
+    hint: string;
+    tabActiveClass: string;
+    submitClass: string;
+  }
+> = {
+  BUY: {
+    label: "BUY",
+    verb: "Buy",
+    hint: "Open or add to a long position using free cash.",
+    tabActiveClass: "bg-[#12A88F] text-white",
+    submitClass: "bg-[#12A88F] hover:bg-[#0F917B]",
+  },
+  SELL: {
+    label: "SELL",
+    verb: "Sell",
+    hint: "Sell shares from your open long position.",
+    tabActiveClass: "bg-[#DC4C5A] text-white",
+    submitClass: "bg-[#DC4C5A] hover:bg-[#C63D4A]",
+  },
+  SHORT: {
+    label: "SHORT",
+    verb: "Short",
+    hint: "Profit if price drops. 100% escrow; auto-covers at +80%.",
+    tabActiveClass: "bg-[#D99A38] text-[#0B0E14]",
+    submitClass: "bg-[#D99A38] hover:bg-[#C2872C] text-[#0B0E14]",
+  },
+  COVER: {
+    label: "COVER",
+    verb: "Cover",
+    hint: "Buy back shorted shares and release locked cash escrow.",
+    tabActiveClass: "bg-[#5689E8] text-white",
+    submitClass: "bg-[#5689E8] hover:bg-[#4276D6]",
+  },
+};
 
 export function ExecutionDock() {
   const preferredOrderTab = useMarketStore((s) => s.preferredOrderTab);
   const [tab, setTab] = useState<PreferredOrderSide>(preferredOrderTab);
   const [panelTab, setPanelTab] = useState<InspectorTab>("TRADE");
-  const [qty, setQty] = useState<number>(5);
+  const [qtyText, setQtyText] = useState<string>("5");
   const [submitting, setSubmitting] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const selectedSymbol = useMarketStore((s) => s.selectedSymbol);
   const stock = useMarketStore((s) => s.stocks[s.selectedSymbol]);
@@ -27,6 +88,10 @@ export function ExecutionDock() {
     setPanelTab("TRADE");
   }, [preferredOrderTab]);
 
+  useEffect(() => {
+    setFeedback(null);
+  }, [selectedSymbol, tab]);
+
   const existingLong = portfolio?.holdings.find(
     (h) => h.symbol === selectedSymbol && h.position_type === "LONG"
   );
@@ -38,6 +103,11 @@ export function ExecutionDock() {
   const basePrice = stock?.base_price ?? price;
   const absChg = price - basePrice;
   const isUp = (stock?.change_pct ?? 0) >= 0;
+
+  const parsedQty = Number.parseInt(qtyText, 10);
+  const validQty = Number.isFinite(parsedQty) && parsedQty >= 1 && parsedQty <= 40;
+  const qty = Number.isFinite(parsedQty) && parsedQty > 0 ? Math.min(40, parsedQty) : 0;
+
   const orderValue = Number((qty * price).toFixed(2));
   const cash = portfolio?.cash_balance ?? 0;
   const netWorth = Math.max(portfolio?.net_worth ?? 25000, 25000);
@@ -55,14 +125,47 @@ export function ExecutionDock() {
     return Math.max(0, Math.min(byCash, byCap, byShareCap));
   }, [tab, price, cash, maxSingleCap, existingLong, existingShort]);
 
+  const validationError = useMemo(() => {
+    if (!stock || price <= 0) return "Waiting for live market quote.";
+    if (!validQty) return "Enter a quantity between 1 and 40 shares.";
+    if (tab === "SELL") {
+      const held = existingLong?.quantity ?? 0;
+      if (held === 0) return `No LONG position in ${selectedSymbol} to sell.`;
+      if (qty > held) return `Only ${held} LONG shares available to sell.`;
+      return null;
+    }
+    if (tab === "COVER") {
+      const shorted = existingShort?.quantity ?? 0;
+      if (shorted === 0) return `No SHORT position in ${selectedSymbol} to cover.`;
+      if (qty > shorted) return `Only ${shorted} SHORT shares available to cover.`;
+      return null;
+    }
+    if (orderValue > cash) {
+      return `Insufficient free cash (need ₹${orderValue.toLocaleString("en-IN", { minimumFractionDigits: 2 })}).`;
+    }
+    if (qty > maxAllowedQty) {
+      return maxAllowedQty === 0
+        ? "Position limit reached (40 shares or 35% stock cap)."
+        : `Max allowed for ${tab} is ${maxAllowedQty} shares (40 sh / 35% cap).`;
+    }
+    return null;
+  }, [stock, price, validQty, tab, existingLong, existingShort, selectedSymbol, qty, orderValue, cash, maxAllowedQty]);
+
+  const setClampedQty = (next: number) => {
+    const clamped = Math.max(1, Math.min(40, Math.floor(next)));
+    setQtyText(String(clamped));
+  };
+
   const applyPct = (pct: number) => {
+    if (maxAllowedQty <= 0) return;
     const calculated = Math.max(1, Math.floor(maxAllowedQty * pct));
-    setQty(Math.min(40, calculated));
+    setClampedQty(Math.min(maxAllowedQty, calculated));
   };
 
   const handleSubmit = async () => {
-    if (!stock || qty <= 0) return;
+    if (!stock || !validQty || validationError || !isMarketOpen || isFrozen) return;
     setSubmitting(true);
+    setFeedback(null);
     const clientOrderId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
     try {
       const res = await apiFetch<any>("/api/v1/trade/order", {
@@ -86,12 +189,13 @@ export function ExecutionDock() {
           created_at: new Date().toISOString(),
         });
       }
-      toast.success(
-        `${tab} ${qty} ${selectedSymbol} @ ₹${res.execution_price.toFixed(2)} FILLED`,
-        { duration: 3000 }
-      );
+      const msg = `${tab} ${qty} ${selectedSymbol} filled @ ₹${res.execution_price.toFixed(2)}`;
+      setFeedback({ kind: "ok", text: msg });
+      toast.success(msg, { duration: 3000 });
     } catch (err: any) {
-      toast.error(err?.message || "Order rejected");
+      const errMsg = err?.message || "Order rejected";
+      setFeedback({ kind: "err", text: errMsg });
+      toast.error(errMsg);
     } finally {
       setSubmitting(false);
     }
@@ -99,73 +203,105 @@ export function ExecutionDock() {
 
   const buyPct = stock?.buy_pressure_pct ?? 50;
   const sellPct = Number((100 - buyPct).toFixed(1));
-  const isBullishAction = tab === "BUY" || tab === "COVER";
-  const badgeColor = getSymbolBadgeColor(selectedSymbol);
+  const actionMeta = ACTION_META[tab];
+
+  const estClosePnl =
+    tab === "SELL" && existingLong && qty > 0
+      ? (price - existingLong.avg_entry_price) * qty
+      : tab === "COVER" && existingShort && qty > 0
+      ? (existingShort.avg_entry_price - price) * qty
+      : null;
 
   return (
-    <section className="bg-[var(--tv-bg)] border-t border-[var(--tv-border)] flex flex-col min-w-0">
-      {/* TradingView Symbol Inspector Header */}
-      <div className="px-3.5 pt-3 pb-2.5 border-b border-[var(--tv-border)]">
-        <div className="flex items-start justify-between gap-2 mb-1.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              className="w-6 h-6 rounded-full text-[10px] font-bold text-white flex items-center justify-center shrink-0"
-              style={{ backgroundColor: badgeColor }}
-            >
-              {selectedSymbol.slice(0, 2)}
-            </span>
+    <section className="bg-[var(--tv-surface)] border-t md:border-t-0 md:border-l lg:border-l-0 lg:border-t border-[var(--tv-border)] flex flex-col min-w-0 min-h-0 h-full lg:h-auto lg:max-h-full">
+      {/* Compact Selected-Stock Header */}
+      <div className="px-3.5 pt-2.5 pb-2 border-b border-[var(--tv-border)] shrink-0">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <CompanyIcon
+              symbol={selectedSymbol}
+              companyName={stock?.company_name}
+              sector={stock?.sector}
+              size="md"
+            />
             <div className="min-w-0">
-              <div className="font-mono font-bold text-sm text-[var(--tv-text)] leading-tight">
-                {selectedSymbol}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-mono font-bold text-sm text-[var(--tv-text)]">{selectedSymbol}</span>
+                {existingLong && (
+                  <span className="px-1.5 py-0.2 rounded bg-[#12A88F]/12 text-[#12A88F] font-mono text-[10px] font-semibold">
+                    L {existingLong.quantity}
+                  </span>
+                )}
+                {existingShort && (
+                  <span className="px-1.5 py-0.2 rounded bg-[#D99A38]/12 text-[#D99A38] font-mono text-[10px] font-semibold">
+                    S {existingShort.quantity}
+                  </span>
+                )}
               </div>
               <div className="text-[11px] text-[var(--tv-muted)] truncate">
-                {stock?.company_name} · {stock?.sector}
+                {stock?.company_name || selectedSymbol}
+                {stock?.sector ? ` · ${stock.sector}` : ""}
               </div>
+            </div>
+          </div>
+
+          <div className="text-right shrink-0">
+            <div className="font-mono text-base font-bold text-[var(--tv-text)] tabular-nums leading-tight">
+              ₹{price.toFixed(2)}
+            </div>
+            <div
+              className={`font-mono text-[11px] font-medium tabular-nums inline-flex items-center justify-end gap-0.5 ${
+                isUp ? "text-[#12A88F]" : "text-[#DC4C5A]"
+              }`}
+            >
+              {isUp ? (
+                <ArrowUpRight className="w-3 h-3" strokeWidth={2} />
+              ) : (
+                <ArrowDownRight className="w-3 h-3" strokeWidth={2} />
+              )}
+              <span>
+                {absChg >= 0 ? "+" : ""}
+                {absChg.toFixed(2)} ({isUp ? "+" : ""}
+                {(stock?.change_pct ?? 0).toFixed(2)}%)
+              </span>
             </div>
           </div>
         </div>
 
-        {/* Bold TradingView Price Display */}
-        <div className="flex items-baseline gap-2 flex-wrap">
-          <span className="font-mono text-2xl font-bold text-[var(--tv-text)] tabular-nums tracking-tight">
-            {price.toFixed(2)}
-          </span>
-          <span className="text-[10px] font-semibold uppercase text-[var(--tv-muted)]">INR</span>
-          <span
-            className={`font-mono text-xs font-semibold tabular-nums ${
-              isUp ? "text-[#089981]" : "text-[#F23645]"
-            }`}
-          >
-            {absChg >= 0 ? "+" : ""}
-            {absChg.toFixed(2)} ({isUp ? "+" : ""}
-            {(stock?.change_pct ?? 0).toFixed(2)}%)
-          </span>
-        </div>
-
-        {/* 30s Crowd Volume Split Meter */}
-        <div className="mt-2.5">
+        {/* 30s Order Pressure Meter */}
+        <div className="mt-2">
           <div className="flex items-center justify-between text-[10px] font-mono tabular-nums mb-1">
-            <span className="text-[#089981] font-semibold">
-              Buy Vol {stock?.buy_vol_30s ?? 0} ({buyPct.toFixed(0)}%)
+            <span
+              title="Shares bought over the last 30 seconds — strong buying pushes price up"
+              className="text-[#12A88F]"
+            >
+              Buy {stock?.buy_vol_30s ?? 0} ({buyPct.toFixed(0)}%)
             </span>
-            <span className="text-[#F23645] font-semibold">
-              Sell Vol {stock?.sell_vol_30s ?? 0} ({sellPct.toFixed(0)}%)
+            <span
+              title="30-second buying vs. selling volume split. More buying lifts price; more selling pushes it down."
+              className="text-[var(--tv-muted)] uppercase tracking-wider text-[9px] inline-flex items-center gap-1 cursor-help"
+            >
+              <span>30s Flow</span>
+              <Info className="w-2.5 h-2.5" strokeWidth={1.75} />
+            </span>
+            <span
+              title="Shares sold/shorted over the last 30 seconds — strong selling pushes price down"
+              className="text-[#DC4C5A]"
+            >
+              Sell {stock?.sell_vol_30s ?? 0} ({sellPct.toFixed(0)}%)
             </span>
           </div>
-          <div className="h-1.5 w-full rounded-full bg-[#F23645]/80 overflow-hidden flex">
-            <div
-              className="h-full bg-[#089981] transition-all duration-300"
-              style={{ width: `${buyPct}%` }}
-            />
+          <div className="h-1 w-full rounded-full bg-[#DC4C5A]/75 overflow-hidden flex">
+            <div className="h-full bg-[#12A88F]" style={{ width: `${buyPct}%` }} />
           </div>
         </div>
       </div>
 
-      {/* Accessible Inspector Tabs */}
+      {/* Inspector Tabs */}
       <div
         role="tablist"
         aria-label="Order ticket and key stats"
-        className="grid grid-cols-2 border-b border-[var(--tv-border)] text-xs font-semibold shrink-0"
+        className="grid grid-cols-2 border-b border-[var(--tv-border)] text-xs font-medium shrink-0"
       >
         <button
           type="button"
@@ -173,9 +309,10 @@ export function ExecutionDock() {
           id="tab-trade"
           aria-selected={panelTab === "TRADE"}
           onClick={() => setPanelTab("TRADE")}
-          className="py-2 text-center text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
+          className="py-1.5 flex items-center justify-center gap-1.5 text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
         >
-          Order Ticket
+          <SlidersHorizontal className="w-3.5 h-3.5" strokeWidth={1.75} />
+          <span>Order Ticket</span>
         </button>
         <button
           type="button"
@@ -183,185 +320,379 @@ export function ExecutionDock() {
           id="tab-stats"
           aria-selected={panelTab === "STATS"}
           onClick={() => setPanelTab("STATS")}
-          className="py-2 text-center text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
+          className="py-1.5 flex items-center justify-center gap-1.5 text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
         >
-          Key Stats &amp; Facts
+          <BarChart3 className="w-3.5 h-3.5" strokeWidth={1.75} />
+          <span>Key Stats</span>
         </button>
       </div>
 
-      {/* Panel 1: Execution Dock */}
-      <div
-        role="tabpanel"
-        aria-labelledby="tab-trade"
-        hidden={panelTab !== "TRADE"}
-        className="p-3.5 space-y-3"
-      >
-        <div className="grid grid-cols-4 gap-1 bg-[var(--tv-surface)] p-1 rounded border border-[var(--tv-border)]">
-          {(["BUY", "SELL", "SHORT", "COVER"] as PreferredOrderSide[]).map((t) => {
-            const active = tab === t;
-            const activeStyle =
-              t === "BUY" || t === "COVER"
-                ? "bg-[#089981] text-white"
-                : "bg-[#F23645] text-white";
-            return (
+      {/* Internally Scrollable Inspector Body (prevents clipping on short viewports) */}
+      <div className="flex-1 min-h-0 overflow-y-auto scroller">
+        {/* Panel 1: Order Ticket */}
+        <div
+          role="tabpanel"
+          aria-labelledby="tab-trade"
+          hidden={panelTab !== "TRADE"}
+          className="p-3 space-y-2"
+        >
+          {/* 4 Distinct Trading Action States */}
+          <div className="space-y-1">
+            <div className="grid grid-cols-4 gap-1 bg-[var(--tv-bg)] p-1 rounded-lg border border-[var(--tv-border)]">
+              {(["BUY", "SELL", "SHORT", "COVER"] as PreferredOrderSide[]).map((side) => {
+                const active = tab === side;
+                const meta = ACTION_META[side];
+                return (
+                  <button
+                    key={side}
+                    type="button"
+                    title={meta.hint}
+                    onClick={() => setTab(side)}
+                    className={`py-1 rounded-md text-[11px] font-semibold tracking-wide transition-colors ${
+                      active
+                        ? meta.tabActiveClass
+                        : "text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)]"
+                    }`}
+                  >
+                    {meta.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-[var(--tv-muted)] leading-snug">{actionMeta.hint}</p>
+          </div>
+
+          {/* Quantity Control */}
+          <div>
+            <div className="flex items-center justify-between text-[11px] mb-1">
+              <label htmlFor="order-qty" className="text-[var(--tv-muted)]">
+                Shares (1–40)
+              </label>
+              <span className="font-mono text-[var(--tv-muted)] tabular-nums">
+                {tab === "SELL" ? "Held: " : tab === "COVER" ? "Shorted: " : "Max: "}
+                <strong className="text-[var(--tv-text)]">{maxAllowedQty}</strong>
+              </span>
+            </div>
+
+            <div className="flex items-center rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] focus-within:border-[#5689E8] transition-colors overflow-hidden">
               <button
-                key={t}
                 type="button"
-                onClick={() => setTab(t)}
-                className={`py-1 rounded text-[11px] font-bold tracking-wide transition-colors ${
-                  active ? activeStyle : "text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
+                onClick={() => setClampedQty((qty || 1) - 1)}
+                disabled={qty <= 1}
+                aria-label="Decrease quantity"
+                className="px-3 py-1 text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] disabled:opacity-35 transition-colors"
+              >
+                <Minus className="w-3.5 h-3.5" strokeWidth={1.75} />
+              </button>
+              <input
+                id="order-qty"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={40}
+                value={qtyText}
+                onChange={(e) => setQtyText(e.target.value)}
+                onBlur={() => {
+                  if (!Number.isFinite(parsedQty) || parsedQty < 1) setQtyText("1");
+                  else if (parsedQty > 40) setQtyText("40");
+                  else setQtyText(String(Math.floor(parsedQty)));
+                }}
+                className="w-full py-1 bg-transparent font-mono text-sm font-semibold text-center text-[var(--tv-text)] tabular-nums focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setClampedQty((qty || 0) + 1)}
+                disabled={qty >= 40}
+                aria-label="Increase quantity"
+                className="px-3 py-1 text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] disabled:opacity-35 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1.5 mt-1.5">
+              {[0.25, 0.5, 0.75, 1.0].map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  disabled={maxAllowedQty <= 0}
+                  onClick={() => applyPct(pct)}
+                  className="py-1 rounded-md bg-[var(--tv-bg)] hover:bg-[var(--tv-elevated)] border border-[var(--tv-border)] text-[10px] font-mono font-medium text-[var(--tv-muted)] hover:text-[var(--tv-text)] disabled:opacity-35 transition-colors"
+                >
+                  {pct === 1.0 ? "MAX" : `${pct * 100}%`}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Order Calculation Summary */}
+          <div className="bg-[var(--tv-bg)] border border-[var(--tv-border)] rounded-lg px-2.5 py-1.5 space-y-1 text-[11px]">
+            <div className="flex justify-between">
+              <span
+                title={
+                  tab === "SHORT"
+                    ? "100% of short trade value is held as collateral until you COVER."
+                    : "Total rupee value of this order at the current spot price."
+                }
+                className={`text-[var(--tv-muted)] inline-flex items-center gap-1 ${
+                  tab === "SHORT" ? "cursor-help" : ""
                 }`}
               >
-                {t}
-              </button>
-            );
-          })}
+                <span>{tab === "SHORT" ? "Margin Escrow (100%)" : "Order Value"}</span>
+                {tab === "SHORT" && <Info className="w-3 h-3 opacity-80" strokeWidth={1.75} />}
+              </span>
+              <span className="font-mono font-semibold text-[var(--tv-text)] tabular-nums">
+                ₹{orderValue.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </div>
+
+            {tab === "BUY" || tab === "SHORT" ? (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-[var(--tv-muted)]">Free Cash</span>
+                  <span className="font-mono text-[var(--tv-text)] tabular-nums">
+                    ₹{cash.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--tv-muted)]">Cash After Order</span>
+                  <span
+                    className={`font-mono font-medium tabular-nums ${
+                      cash - orderValue >= 0 ? "text-[var(--tv-muted)]" : "text-[#DC4C5A]"
+                    }`}
+                  >
+                    ₹
+                    {(cash - orderValue).toLocaleString("en-IN", {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-[var(--tv-muted)]">
+                    {tab === "SELL" ? "Avg Long Entry" : "Avg Short Entry"}
+                  </span>
+                  <span className="font-mono text-[var(--tv-text)] tabular-nums">
+                    {tab === "SELL"
+                      ? existingLong
+                        ? `₹${existingLong.avg_entry_price.toFixed(2)}`
+                        : "—"
+                      : existingShort
+                      ? `₹${existingShort.avg_entry_price.toFixed(2)}`
+                      : "—"}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span
+                    title="Projected profit or loss on this exit based on your average entry price vs. current spot price."
+                    className="text-[var(--tv-muted)] inline-flex items-center gap-1 cursor-help"
+                  >
+                    <span>Est. Realized P&amp;L</span>
+                    <Info className="w-3 h-3 opacity-80" strokeWidth={1.75} />
+                  </span>
+                  <span
+                    className={`font-mono font-semibold tabular-nums ${
+                      estClosePnl === null
+                        ? "text-[var(--tv-muted)]"
+                        : estClosePnl >= 0
+                        ? "text-[#12A88F]"
+                        : "text-[#DC4C5A]"
+                    }`}
+                  >
+                    {estClosePnl === null
+                      ? "—"
+                      : `${estClosePnl >= 0 ? "+" : ""}₹${estClosePnl.toLocaleString("en-IN", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}`}
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Status & Validation */}
+          {isFrozen && (
+            <div className="px-2.5 py-1.5 rounded-lg bg-[#DC4C5A]/10 border border-[#DC4C5A]/30 flex items-center gap-2 text-[11px] text-[#DC4C5A]">
+              <Lock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Your trading account is frozen by Admin.</span>
+            </div>
+          )}
+
+          {!isMarketOpen && (
+            <div className="px-2.5 py-1.5 rounded-lg bg-[#D99A38]/10 border border-[#D99A38]/30 flex items-center gap-2 text-[11px] text-[#D99A38]">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Market trading is currently paused by Admin.</span>
+            </div>
+          )}
+
+          {!isFrozen && isMarketOpen && validationError && (
+            <div className="px-2.5 py-1.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-[11px] text-[var(--tv-muted)]">
+              {validationError}
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={submitting || !isMarketOpen || isFrozen || Boolean(validationError)}
+            onClick={handleSubmit}
+            className={`w-full py-2 rounded-lg font-semibold text-xs tracking-wide text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${actionMeta.submitClass}`}
+          >
+            {submitting
+              ? "Executing Order..."
+              : `${actionMeta.verb} ${qty} ${selectedSymbol} · ₹${orderValue.toLocaleString("en-IN", {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`}
+          </button>
+
+          {feedback && (
+            <div
+              role="status"
+              className={`px-2.5 py-1.5 rounded-lg border flex items-start gap-2 text-[11px] ${
+                feedback.kind === "ok"
+                  ? "bg-[#12A88F]/10 border-[#12A88F]/30 text-[#12A88F]"
+                  : "bg-[#DC4C5A]/10 border-[#DC4C5A]/30 text-[#DC4C5A]"
+              }`}
+            >
+              {feedback.kind === "ok" ? (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" strokeWidth={1.75} />
+              ) : (
+                <XCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" strokeWidth={1.75} />
+              )}
+              <span>{feedback.text}</span>
+            </div>
+          )}
+
+          {tab === "SHORT" && !validationError && !feedback && (
+            <p className="text-[10px] text-[var(--tv-muted)] flex items-center gap-1.5">
+              <ShieldAlert className="w-3.5 h-3.5 text-[#D99A38] shrink-0" strokeWidth={1.75} />
+              <span>Auto-liquidates if price rises +80% above entry.</span>
+            </p>
+          )}
         </div>
 
-        <div>
-          <div className="flex items-center justify-between text-[11px] mb-1">
-            <label htmlFor="order-qty" className="text-[var(--tv-muted)] font-medium">
-              Shares (Max 40)
-            </label>
-            <span className="font-mono text-[var(--tv-muted)] tabular-nums">
-              Available: <strong className="text-[var(--tv-text)]">{maxAllowedQty}</strong>
-            </span>
-          </div>
-
-          <input
-            id="order-qty"
-            type="number"
-            min={1}
-            max={40}
-            value={qty}
-            onChange={(e) => setQty(Math.max(1, Math.min(40, Number(e.target.value) || 1)))}
-            className="w-full px-3 py-1.5 rounded bg-[var(--tv-surface)] border border-[var(--tv-border)] font-mono text-sm font-bold text-[var(--tv-text)] tabular-nums focus:outline-none focus:border-[#2962FF]"
-          />
-
-          <div className="grid grid-cols-4 gap-1.5 mt-1.5">
-            {[0.25, 0.5, 0.75, 1.0].map((pct) => (
-              <button
-                key={pct}
-                type="button"
-                onClick={() => applyPct(pct)}
-                className="py-1 rounded bg-[var(--tv-surface)] hover:bg-[var(--tv-hover)] border border-[var(--tv-border)] text-[10px] font-mono font-semibold text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
-              >
-                {pct === 1.0 ? "MAX" : `${pct * 100}%`}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded p-2.5 space-y-1.5 text-[11px]">
-          <div className="flex justify-between">
-            <span className="text-[var(--tv-muted)]">Spot LTP</span>
-            <span className="font-mono text-[var(--tv-text)] tabular-nums">₹{price.toFixed(2)}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-[var(--tv-muted)]">
-              {tab === "SHORT" ? "100% Margin Escrow" : "Order Value"}
-            </span>
-            <span className="font-mono font-bold text-[var(--tv-text)] tabular-nums">
-              ₹{orderValue.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-            </span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-[var(--tv-muted)]">Free Cash</span>
-            <span className="font-mono font-semibold text-[#089981] tabular-nums">
-              ₹{cash.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-            </span>
-          </div>
-        </div>
-
-        {isFrozen && (
-          <div className="p-2 rounded bg-[#F23645]/10 border border-[#F23645]/40 flex items-center gap-2 text-[11px] text-[#F23645]">
-            <Lock className="w-3.5 h-3.5 shrink-0" />
-            <span>Account frozen by Admin.</span>
-          </div>
-        )}
-
-        {!isMarketOpen && (
-          <div className="p-2 rounded bg-[#F59E0B]/10 border border-[#F59E0B]/40 flex items-center gap-2 text-[11px] text-[#F59E0B]">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span>Market trading paused.</span>
-          </div>
-        )}
-
-        <button
-          type="button"
-          disabled={submitting || !isMarketOpen || isFrozen}
-          onClick={handleSubmit}
-          className={`w-full py-2.5 rounded font-bold text-xs tracking-wide text-white transition-all disabled:opacity-50 active:scale-[0.99] ${
-            isBullishAction ? "bg-[#089981] hover:bg-[#067A67]" : "bg-[#F23645] hover:bg-[#D62839]"
-          }`}
+        {/* Panel 2: Key Stats */}
+        <div
+          role="tabpanel"
+          aria-labelledby="tab-stats"
+          hidden={panelTab !== "STATS"}
+          className="p-3 space-y-2 text-[11px]"
         >
-          {submitting
-            ? "Executing Fill..."
-            : `${tab} ${qty} ${selectedSymbol} @ ₹${price.toFixed(2)}`}
-        </button>
+          <div className="p-2 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <CompanyIcon
+                symbol={selectedSymbol}
+                companyName={stock?.company_name}
+                sector={stock?.sector}
+                size="sm"
+              />
+              <div className="min-w-0">
+                <div className="font-medium text-[var(--tv-text)] truncate">
+                  {stock?.company_name || selectedSymbol}
+                </div>
+                {stock?.sector && (
+                  <div className="text-[10px] text-[var(--tv-muted)] truncate">{stock.sector}</div>
+                )}
+              </div>
+            </div>
+            <span className="font-mono text-[10px] font-semibold text-[var(--tv-muted)] shrink-0">
+              {selectedSymbol}
+            </span>
+          </div>
 
-        {tab === "SHORT" && (
-          <p className="text-[10px] text-[var(--tv-muted)] flex items-center gap-1.5">
-            <ShieldAlert className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
-            <span>100% cash escrow locked. Auto-liquidates at +80%.</span>
-          </p>
-        )}
-      </div>
-
-      {/* Panel 2: TradingView Key Facts Card & Key Stats */}
-      <div
-        role="tabpanel"
-        aria-labelledby="tab-stats"
-        hidden={panelTab !== "STATS"}
-        className="p-3.5 space-y-2.5 text-xs"
-      >
-        <div className="p-3 rounded-lg bg-[#2962FF]/10 border border-[#2962FF]/25 space-y-1">
-          <div className="text-[11px] font-semibold text-[#2962FF] flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5" /> Key facts
-          </div>
-          <p className="text-[11px] leading-relaxed text-[var(--tv-text)]">
-            {stock?.company_name || selectedSymbol} trades at{" "}
-            <strong className="font-mono">₹{price.toFixed(2)}</strong> under{" "}
-            <strong>{activeScenarioName}</strong>. 30s order flow sits at{" "}
-            <strong className="font-mono text-[#089981]">{buyPct.toFixed(0)}% BUY</strong> vs{" "}
-            <strong className="font-mono text-[#F23645]">{sellPct.toFixed(0)}% SELL</strong>.
-          </p>
-        </div>
-
-        <div className="space-y-1.5 text-[11px]">
-          <div className="flex justify-between py-1 border-b border-[var(--tv-border)]/50">
-            <span className="text-[var(--tv-muted)]">Base / Anchor</span>
-            <span className="font-mono text-[var(--tv-text)] tabular-nums">
-              ₹{(stock?.base_price ?? 0).toFixed(2)} / ₹{(stock?.anchor_price ?? 0).toFixed(2)}
-            </span>
-          </div>
-          <div className="flex justify-between py-1 border-b border-[var(--tv-border)]/50">
-            <span className="text-[var(--tv-muted)]">P/E Valuation</span>
-            <span className="font-mono text-[var(--tv-text)] tabular-nums">
-              {stock?.pe_ratio && stock.pe_ratio > 0 ? `${stock.pe_ratio}x` : "Unprofitable"}
-            </span>
-          </div>
-          <div className="flex justify-between py-1 border-b border-[var(--tv-border)]/50">
-            <span className="text-[var(--tv-muted)]">Session Volume</span>
-            <span className="font-mono text-[var(--tv-text)] tabular-nums">
-              {(stock?.total_volume ?? 0).toLocaleString()} sh
-            </span>
-          </div>
-          <div className="flex justify-between py-1 border-b border-[var(--tv-border)]/50">
-            <span className="text-[var(--tv-muted)]">35% Stock Cap Limit</span>
-            <span className="font-mono text-[var(--tv-text)] tabular-nums">
-              ₹{maxSingleCap.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
-            </span>
-          </div>
-          <div className="flex justify-between py-1">
-            <span className="text-[var(--tv-muted)]">Your Open Holding</span>
-            <span className="font-mono font-semibold text-[var(--tv-text)] tabular-nums">
-              {existingLong
-                ? `LONG ${existingLong.quantity} @ ₹${existingLong.avg_entry_price.toFixed(2)}`
-                : existingShort
-                ? `SHORT ${existingShort.quantity} @ ₹${existingShort.avg_entry_price.toFixed(2)}`
-                : "Flat (0 shares)"}
-            </span>
+          <div className="grid grid-cols-2 gap-1.5">
+            <div
+              title="Initial listing price of this stock at market open."
+              className="p-2 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)]"
+            >
+              <div className="text-[10px] text-[var(--tv-muted)] flex items-center gap-1">
+                <Tag className="w-3 h-3" strokeWidth={1.75} />
+                <span>Base Price</span>
+              </div>
+              <div className="font-mono font-semibold text-[var(--tv-text)] mt-0.5 tabular-nums">
+                ₹{(stock?.base_price ?? 0).toFixed(2)}
+              </div>
+            </div>
+            <div
+              title="Equilibrium target price under the active market scenario around which the stock mean-reverts."
+              className="p-2 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] cursor-help"
+            >
+              <div className="text-[10px] text-[var(--tv-muted)] flex items-center gap-1">
+                <Crosshair className="w-3 h-3" strokeWidth={1.75} />
+                <span>Anchor Price</span>
+              </div>
+              <div className="font-mono font-semibold text-[var(--tv-text)] mt-0.5 tabular-nums">
+                ₹{(stock?.anchor_price ?? 0).toFixed(2)}
+              </div>
+            </div>
+            <div
+              title="Price-to-Earnings valuation multiple from company fundamentals."
+              className="p-2 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)]"
+            >
+              <div className="text-[10px] text-[var(--tv-muted)] flex items-center gap-1">
+                <Percent className="w-3 h-3" strokeWidth={1.75} />
+                <span>P/E Ratio</span>
+              </div>
+              <div className="font-mono font-semibold text-[var(--tv-text)] mt-0.5 tabular-nums">
+                {stock?.pe_ratio && stock.pe_ratio > 0 ? `${stock.pe_ratio}x` : "N/A (Loss)"}
+              </div>
+            </div>
+            <div
+              title="Total shares traded across all floor participants and bots this session."
+              className="p-2 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)]"
+            >
+              <div className="text-[10px] text-[var(--tv-muted)] flex items-center gap-1">
+                <Activity className="w-3 h-3" strokeWidth={1.75} />
+                <span>Session Volume</span>
+              </div>
+              <div className="font-mono font-semibold text-[var(--tv-text)] mt-0.5 tabular-nums">
+                {(stock?.total_volume ?? 0).toLocaleString("en-IN")} sh
+              </div>
+            </div>
+            <div
+              title="Max allowed value in a single stock (35% of your portfolio net worth or ₹25,000 base)."
+              className="p-2 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] cursor-help"
+            >
+              <div className="text-[10px] text-[var(--tv-muted)] flex items-center gap-1">
+                <Shield className="w-3 h-3" strokeWidth={1.75} />
+                <span>35% Position Cap</span>
+              </div>
+              <div className="font-mono font-semibold text-[var(--tv-text)] mt-0.5 tabular-nums">
+                ₹{maxSingleCap.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+              </div>
+            </div>
+            <div
+              title="Your current open LONG or SHORT shares in this ticker."
+              className="p-2 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)]"
+            >
+              <div className="text-[10px] text-[var(--tv-muted)] flex items-center gap-1">
+                <Briefcase className="w-3 h-3" strokeWidth={1.75} />
+                <span>Open Position</span>
+              </div>
+              <div className="font-mono font-semibold text-[var(--tv-text)] mt-0.5 tabular-nums truncate">
+                {existingLong && existingShort
+                  ? `L ${existingLong.quantity} · S ${existingShort.quantity}`
+                  : existingLong
+                  ? `LONG ${existingLong.quantity}`
+                  : existingShort
+                  ? `SHORT ${existingShort.quantity}`
+                  : "None"}
+              </div>
+            </div>
+            <div
+              title="Current macroeconomic phase active on the GENESIS exchange floor."
+              className="col-span-2 p-2 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] flex items-center justify-between gap-3 cursor-help"
+            >
+              <span className="text-[10px] text-[var(--tv-muted)] shrink-0 flex items-center gap-1">
+                <Compass className="w-3 h-3" strokeWidth={1.75} />
+                <span>Market Scenario</span>
+              </span>
+              <span className="text-[var(--tv-text)] font-medium truncate">{activeScenarioName}</span>
+            </div>
           </div>
         </div>
       </div>

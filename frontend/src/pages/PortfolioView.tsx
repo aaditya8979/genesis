@@ -1,12 +1,27 @@
 import { useState } from "react";
-import { ArrowUpRight, Briefcase, Coins, Layers, TrendingUp } from "lucide-react";
+import { ArrowUpRight, Briefcase, History, Info, Layers, ShieldCheck, TrendingUp, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "../lib/gateway";
 import { HoldingItem } from "../lib/types";
 import { useMarketStore } from "../store/useMarketStore";
+import { CompanyIcon } from "../components/CompanyIcon";
 
 interface Props {
   onOpenTickerInFloor: (symbol: string) => void;
+}
+
+function formatInr(val: number): string {
+  return val.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function getActionBadgeClass(action: string): string {
+  if (action === "BUY") return "bg-[#12A88F]/12 text-[#12A88F]";
+  if (action === "SELL") return "bg-[#DC4C5A]/12 text-[#DC4C5A]";
+  if (action === "COVER") return "bg-[#5689E8]/12 text-[#5689E8]";
+  return "bg-[#D99A38]/12 text-[#D99A38]";
 }
 
 export function PortfolioView({ onOpenTickerInFloor }: Props) {
@@ -24,6 +39,7 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
   const totalCredited = portfolio?.total_credited ?? 25000;
   const totalPnl = netWorth - totalCredited;
   const totalPnlPct = totalCredited > 0 ? (totalPnl / totalCredited) * 100 : 0;
+  const totalSharesHeld = holdings.reduce((sum, h) => sum + h.quantity, 0);
 
   const handleExitPosition = async (h: HoldingItem) => {
     const key = `${h.symbol}-${h.position_type}`;
@@ -52,7 +68,7 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
           created_at: new Date().toISOString(),
         });
       }
-      toast.success(`Exited ${h.quantity} ${h.symbol} @ ₹${res.execution_price.toFixed(2)}`);
+      toast.success(`Closed ${h.quantity} ${h.symbol} (${h.position_type}) @ ₹${res.execution_price.toFixed(2)}`);
     } catch (err: any) {
       toast.error(err?.message || "Failed to close position");
     } finally {
@@ -61,229 +77,305 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
   };
 
   return (
-    <div className="flex-1 p-4 space-y-4 overflow-y-auto scroller bg-[var(--tv-bg)] text-[var(--tv-text)]">
-      {/* Portfolio KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 border border-[var(--tv-border)] rounded-lg bg-[var(--tv-surface)] divide-y lg:divide-y-0 lg:divide-x divide-[var(--tv-border)] overflow-hidden">
-        <div className="p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--tv-muted)] flex items-center gap-1.5">
-            <TrendingUp className="w-3.5 h-3.5 text-[#089981]" /> Total Net Worth
+    <div className="flex-1 p-4 md:p-6 overflow-y-auto scroller bg-[var(--tv-bg)] text-[var(--tv-text)]">
+      <div className="max-w-7xl mx-auto space-y-5">
+        {/* Clean Section Header */}
+        <div className="flex items-baseline justify-between gap-4">
+          <div>
+            <h1 className="text-base font-semibold tracking-tight text-[var(--tv-text)]">Portfolio</h1>
+            <p className="text-xs text-[var(--tv-muted)] mt-0.5">
+              Live account valuation, open holdings, and trade ledger
+            </p>
           </div>
-          <div className="text-2xl font-mono font-bold text-[var(--tv-text)] mt-1 tabular-nums">
-            ₹{netWorth.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-          </div>
-          <div
-            className={`text-xs font-mono font-semibold mt-0.5 tabular-nums ${
-              totalPnl >= 0 ? "text-[#089981]" : "text-[#F23645]"
-            }`}
-          >
-            {totalPnl >= 0 ? "+" : ""}₹{totalPnl.toFixed(2)} ({totalPnl >= 0 ? "+" : ""}
-            {totalPnlPct.toFixed(2)}%)
-          </div>
-        </div>
-
-        <div className="p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--tv-muted)] flex items-center gap-1.5">
-            <Coins className="w-3.5 h-3.5 text-[#089981]" /> Available Free Cash
-          </div>
-          <div className="text-2xl font-mono font-bold text-[#089981] mt-1 tabular-nums">
-            ₹{cash.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-          </div>
-          <div className="text-[11px] text-[var(--tv-muted)] font-mono mt-0.5">
-            Credited: ₹{totalCredited.toLocaleString("en-IN")}
-          </div>
-        </div>
-
-        <div className="p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--tv-muted)] flex items-center gap-1.5">
-            <Briefcase className="w-3.5 h-3.5 text-[#2962FF]" /> Deployed Equity & Escrow
-          </div>
-          <div className="text-2xl font-mono font-bold text-[var(--tv-text)] mt-1 tabular-nums">
-            ₹{(longVal + collateral).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-          </div>
-          <div className="text-[11px] text-[var(--tv-muted)] font-mono mt-0.5 tabular-nums">
-            Long ₹{longVal.toLocaleString("en-IN")} · Escrow ₹{collateral.toLocaleString("en-IN")}
-          </div>
-        </div>
-
-        <div className="p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--tv-muted)] flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5 text-[var(--tv-text)]" /> Open Positions
-          </div>
-          <div className="text-2xl font-mono font-bold text-[var(--tv-text)] mt-1 tabular-nums">
-            {holdings.length}
-          </div>
-          <div className="text-[11px] text-[var(--tv-muted)] font-mono mt-0.5">
-            Shares Held: {holdings.reduce((s, h) => s + h.quantity, 0)}
-          </div>
-        </div>
-      </div>
-
-      {/* Full Holdings Breakdown Table */}
-      <section className="bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-lg overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-[var(--tv-border)] flex items-center justify-between">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--tv-text)]">
-            Stock Holdings & Live Valuation ({holdings.length})
-          </h2>
-          <span className="text-[11px] font-mono text-[var(--tv-muted)]">
-            Mark-to-market 1s live feed
+          <span className="text-[11px] font-mono text-[var(--tv-muted)] hidden sm:inline">
+            Mark-to-market live feed
           </span>
         </div>
 
-        {holdings.length === 0 ? (
-          <div className="p-8 text-center text-xs text-[var(--tv-muted)]">
-            No open positions. Switch to Supercharts to enter LONG or SHORT trades.
+        {/* Restrained Financial Summary Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-[var(--tv-border)] rounded-xl bg-[var(--tv-surface)] divide-y sm:divide-y-0 sm:divide-x divide-[var(--tv-border)] overflow-hidden">
+          <div
+            title="Cash + Long stock value + Short collateral escrow + Unrealized P&L"
+            className="p-5"
+          >
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--tv-muted)] flex items-center gap-1.5">
+              <TrendingUp className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <span>Total Net Worth</span>
+            </div>
+            <div className="text-2xl font-mono font-semibold text-[var(--tv-text)] mt-1.5 tabular-nums">
+              ₹{formatInr(netWorth)}
+            </div>
+            <div
+              className={`text-xs font-mono font-medium mt-1 tabular-nums ${
+                totalPnl >= 0 ? "text-[#12A88F]" : "text-[#DC4C5A]"
+              }`}
+            >
+              {totalPnl >= 0 ? "+" : ""}₹{formatInr(totalPnl)} ({totalPnl >= 0 ? "+" : ""}
+              {totalPnlPct.toFixed(2)}%)
+            </div>
           </div>
-        ) : (
-          <div className="overflow-x-auto scroller">
-            <table className="w-full text-left border-separate border-spacing-0 text-xs">
-              <thead className="bg-[var(--tv-bg)] text-[10px] uppercase tracking-wider text-[var(--tv-muted)]">
-                <tr>
-                  <th className="py-2 px-4 border-b border-[var(--tv-border)]">Ticker</th>
-                  <th className="py-2 px-3 border-b border-[var(--tv-border)]">Side</th>
-                  <th className="py-2 px-3 border-b border-[var(--tv-border)] text-right">Qty</th>
-                  <th className="py-2 px-3 border-b border-[var(--tv-border)] text-right">Avg Entry</th>
-                  <th className="py-2 px-3 border-b border-[var(--tv-border)] text-right">Last</th>
-                  <th className="py-2 px-3 border-b border-[var(--tv-border)] text-right">Value</th>
-                  <th className="py-2 px-3 border-b border-[var(--tv-border)] text-right">Unrealized P&L</th>
-                  <th className="py-2 px-4 border-b border-[var(--tv-border)] text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--tv-border)]/50">
-                {holdings.map((h) => {
-                  const key = `${h.symbol}-${h.position_type}`;
-                  const info = stocks[h.symbol];
-                  const isProfit = h.unrealized_pnl >= 0;
-                  return (
-                    <tr key={key} className="hover:bg-[var(--tv-hover)] transition-colors">
-                      <th scope="row" className="py-2.5 px-4 text-left">
-                        <div className="font-mono font-bold text-sm text-[var(--tv-text)]">{h.symbol}</div>
-                        <div className="text-[11px] font-normal text-[var(--tv-muted)]">
-                          {info?.company_name || h.symbol} · {info?.sector || "Equity"}
-                        </div>
-                      </th>
-                      <td className="py-2.5 px-3">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            h.position_type === "LONG"
-                              ? "bg-[#089981]/15 text-[#089981]"
-                              : "bg-[#F59E0B]/15 text-[#F59E0B]"
+
+          <div
+            title="Cash immediately available for BUY orders or 100% SHORT escrow"
+            className="p-5"
+          >
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--tv-muted)] flex items-center gap-1.5">
+              <Wallet className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <span>Available Free Cash</span>
+            </div>
+            <div className="text-2xl font-mono font-semibold text-[var(--tv-text)] mt-1.5 tabular-nums">
+              ₹{formatInr(cash)}
+            </div>
+            <div className="text-xs text-[var(--tv-muted)] font-mono mt-1 tabular-nums">
+              Credited ₹{formatInr(totalCredited)}
+            </div>
+          </div>
+
+          <div
+            title="Long Equity is the market value of owned shares. Escrow is 100% cash collateral locked for open SHORT positions."
+            className="p-5 cursor-help"
+          >
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--tv-muted)] flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <span>Deployed Equity &amp; Escrow</span>
+              <Info className="w-3 h-3 opacity-80" strokeWidth={1.75} />
+            </div>
+            <div className="text-2xl font-mono font-semibold text-[var(--tv-text)] mt-1.5 tabular-nums">
+              ₹{formatInr(longVal + collateral)}
+            </div>
+            <div className="text-xs text-[var(--tv-muted)] font-mono mt-1 tabular-nums">
+              Long ₹{formatInr(longVal)} · Escrow ₹{formatInr(collateral)}
+            </div>
+          </div>
+
+          <div className="p-5">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--tv-muted)] flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <span>Open Positions</span>
+            </div>
+            <div className="text-2xl font-mono font-semibold text-[var(--tv-text)] mt-1.5 tabular-nums">
+              {holdings.length}
+            </div>
+            <div className="text-xs text-[var(--tv-muted)] font-mono mt-1 tabular-nums">
+              {totalSharesHeld} shares held
+            </div>
+          </div>
+        </div>
+
+        {/* Open Holdings Table with Unique Company Icons */}
+        <section className="bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-xl overflow-hidden">
+          <div className="px-5 py-3 border-b border-[var(--tv-border)] flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--tv-text)]">
+              Open Positions ({holdings.length})
+            </h2>
+          </div>
+
+          {holdings.length === 0 ? (
+            <div className="px-5 py-9 flex flex-col items-center justify-center text-center gap-1.5">
+              <Briefcase className="w-5 h-5 text-[var(--tv-muted)] opacity-75" strokeWidth={1.75} />
+              <div className="text-xs font-medium text-[var(--tv-text)]">No open positions</div>
+              <p className="text-xs text-[var(--tv-muted)]">
+                Switch to Terminal to enter a LONG (BUY) or SHORT position.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto scroller">
+              <table className="w-full text-left border-separate border-spacing-0 text-xs">
+                <thead className="bg-[var(--tv-bg)] text-[10px] uppercase tracking-wider text-[var(--tv-muted)]">
+                  <tr>
+                    <th className="py-2.5 px-5 border-b border-[var(--tv-border)] font-medium">Company</th>
+                    <th className="py-2.5 px-3 border-b border-[var(--tv-border)] font-medium">Side</th>
+                    <th className="py-2.5 px-3 border-b border-[var(--tv-border)] text-right font-medium">Qty</th>
+                    <th className="py-2.5 px-3 border-b border-[var(--tv-border)] text-right font-medium">Avg Entry</th>
+                    <th className="py-2.5 px-3 border-b border-[var(--tv-border)] text-right font-medium">Last</th>
+                    <th className="py-2.5 px-3 border-b border-[var(--tv-border)] text-right font-medium">Value</th>
+                    <th className="py-2.5 px-3 border-b border-[var(--tv-border)] text-right font-medium">Unrealized P&amp;L</th>
+                    <th className="py-2.5 px-5 border-b border-[var(--tv-border)] text-right font-medium">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--tv-border)]/45">
+                  {holdings.map((h) => {
+                    const key = `${h.symbol}-${h.position_type}`;
+                    const info = stocks[h.symbol];
+                    const isProfit = h.unrealized_pnl >= 0;
+                    const exitVerb = h.position_type === "LONG" ? "Sell" : "Cover";
+                    return (
+                      <tr key={key} className="hover:bg-[var(--tv-elevated)]/55 transition-colors">
+                        <th scope="row" className="py-3 px-5 text-left font-normal">
+                          <div className="flex items-center gap-2.5">
+                            <CompanyIcon
+                              symbol={h.symbol}
+                              companyName={info?.company_name}
+                              sector={info?.sector}
+                              size="md"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-mono font-semibold text-[13px] text-[var(--tv-text)]">
+                                {h.symbol}
+                              </div>
+                              <div className="text-[11px] text-[var(--tv-muted)] truncate">
+                                {info?.company_name || h.symbol}
+                                {info?.sector ? ` · ${info.sector}` : ""}
+                              </div>
+                            </div>
+                          </div>
+                        </th>
+                        <td className="py-3 px-3">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                              h.position_type === "LONG"
+                                ? "bg-[#12A88F]/12 text-[#12A88F]"
+                                : "bg-[#D99A38]/12 text-[#D99A38]"
+                            }`}
+                          >
+                            {h.position_type}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono font-semibold text-[var(--tv-text)] tabular-nums">
+                          {h.quantity} / 40
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono text-[var(--tv-muted)] tabular-nums">
+                          ₹{h.avg_entry_price.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono font-semibold text-[var(--tv-text)] tabular-nums">
+                          ₹{h.current_price.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono text-[var(--tv-text)] tabular-nums">
+                          ₹{formatInr(h.market_value)}
+                        </td>
+                        <td
+                          className={`py-3 px-3 text-right font-mono font-semibold tabular-nums ${
+                            isProfit ? "text-[#12A88F]" : "text-[#DC4C5A]"
                           }`}
                         >
-                          {h.position_type}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-[var(--tv-text)] tabular-nums">
-                        {h.quantity} / 40
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono text-[var(--tv-muted)] tabular-nums">
-                        ₹{h.avg_entry_price.toFixed(2)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-semibold text-[var(--tv-text)] tabular-nums">
-                        ₹{h.current_price.toFixed(2)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono text-[var(--tv-text)] tabular-nums">
-                        ₹{h.market_value.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-                      </td>
-                      <td
-                        className={`py-2.5 px-3 text-right font-mono font-bold tabular-nums ${
-                          isProfit ? "text-[#089981]" : "text-[#F23645]"
-                        }`}
-                      >
-                        {isProfit ? "+" : ""}₹{h.unrealized_pnl.toFixed(2)} ({isProfit ? "+" : ""}
-                        {h.pnl_pct.toFixed(2)}%)
-                      </td>
-                      <td className="py-2.5 px-4 text-right space-x-2 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onOpenTickerInFloor(h.symbol)}
-                          className="px-2.5 py-1 rounded bg-[var(--tv-bg)] hover:bg-[var(--tv-hover)] border border-[var(--tv-border)] text-[var(--tv-text)] text-[11px] font-semibold inline-flex items-center gap-1"
-                        >
-                          Chart <ArrowUpRight className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={exitingKey === key}
-                          onClick={() => handleExitPosition(h)}
-                          className="px-2.5 py-1 rounded bg-[#F23645]/15 hover:bg-[#F23645] text-[#F23645] hover:text-white text-[11px] font-bold transition-colors disabled:opacity-50"
-                        >
-                          {exitingKey === key ? "Exiting..." : "Close 100%"}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+                          {isProfit ? "+" : ""}₹{formatInr(h.unrealized_pnl)} ({isProfit ? "+" : ""}
+                          {h.pnl_pct.toFixed(2)}%)
+                        </td>
+                        <td className="py-3 px-5 text-right space-x-2 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => onOpenTickerInFloor(h.symbol)}
+                            className="px-2.5 py-1 rounded-md bg-[var(--tv-bg)] hover:bg-[var(--tv-elevated)] border border-[var(--tv-border)] text-[var(--tv-text)] text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                          >
+                            Chart <ArrowUpRight className="w-3 h-3" strokeWidth={1.75} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={exitingKey === key}
+                            onClick={() => handleExitPosition(h)}
+                            title={`${exitVerb} all ${h.quantity} shares`}
+                            className="px-2.5 py-1 rounded-md bg-[#DC4C5A]/12 hover:bg-[#DC4C5A] text-[#DC4C5A] hover:text-white text-[11px] font-semibold transition-colors disabled:opacity-50"
+                          >
+                            {exitingKey === key ? "Closing..." : "Close 100%"}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
 
-      {/* Complete Recent Order Ledger */}
-      <section className="bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-lg overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-[var(--tv-border)]">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--tv-text)]">
-            Executed Trade History ({transactions.length})
-          </h2>
-        </div>
-        <div className="overflow-x-auto scroller max-h-[280px]">
-          <table className="w-full text-left border-separate border-spacing-0 text-xs">
-            <thead className="sticky top-0 bg-[var(--tv-bg)] text-[10px] uppercase text-[var(--tv-muted)]">
-              <tr>
-                <th className="py-2 px-4 border-b border-[var(--tv-border)]">Time</th>
-                <th className="py-2 px-3 border-b border-[var(--tv-border)]">Ticker</th>
-                <th className="py-2 px-3 border-b border-[var(--tv-border)]">Action</th>
-                <th className="py-2 px-3 border-b border-[var(--tv-border)] text-right">Qty</th>
-                <th className="py-2 px-3 border-b border-[var(--tv-border)] text-right">Fill Price</th>
-                <th className="py-2 px-3 border-b border-[var(--tv-border)] text-right">Value</th>
-                <th className="py-2 px-4 border-b border-[var(--tv-border)] text-right">Realized P&L</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--tv-border)]/50">
-              {transactions.map((t) => (
-                <tr key={t.id} className="hover:bg-[var(--tv-hover)]">
-                  <td className="py-2 px-4 font-mono text-[11px] text-[var(--tv-muted)] tabular-nums">
-                    {new Date(t.created_at).toLocaleTimeString("en-IN", { hour12: false })}
-                  </td>
-                  <th scope="row" className="py-2 px-3 font-mono font-bold text-[var(--tv-text)]">
-                    {t.symbol}
-                  </th>
-                  <td className="py-2 px-3">
-                    <span
-                      className={`font-mono font-bold text-[11px] ${
-                        t.action === "BUY" || t.action === "COVER" ? "text-[#089981]" : "text-[#F23645]"
-                      }`}
-                    >
-                      {t.action}
-                    </span>
-                  </td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums text-[var(--tv-text)]">
-                    {t.quantity}
-                  </td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums text-[var(--tv-text)]">
-                    ₹{t.execution_price.toFixed(2)}
-                  </td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums text-[var(--tv-muted)]">
-                    ₹{t.total_amount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-                  </td>
-                  <td
-                    className={`py-2 px-4 text-right font-mono tabular-nums ${
-                      t.realized_pnl > 0
-                        ? "text-[#089981]"
-                        : t.realized_pnl < 0
-                        ? "text-[#F23645]"
-                        : "text-[var(--tv-muted)]"
-                    }`}
-                  >
-                    {t.realized_pnl !== 0
-                      ? `${t.realized_pnl > 0 ? "+" : ""}₹${t.realized_pnl.toFixed(2)}`
-                      : "—"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+        {/* Executed Trade History with Company Icons */}
+        <section className="bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-xl overflow-hidden">
+          <div className="px-5 py-3 border-b border-[var(--tv-border)] flex items-center justify-between">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--tv-text)]">
+              Executed Trade History ({transactions.length})
+            </h2>
+          </div>
+
+          {transactions.length === 0 ? (
+            <div className="px-5 py-9 flex flex-col items-center justify-center text-center gap-1.5">
+              <History className="w-5 h-5 text-[var(--tv-muted)] opacity-75" strokeWidth={1.75} />
+              <div className="text-xs font-medium text-[var(--tv-text)]">No executed trades yet</div>
+              <p className="text-xs text-[var(--tv-muted)]">
+                Filled BUY, SELL, SHORT, and COVER orders will appear here with fill price and realized P&amp;L.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto scroller max-h-[320px]">
+              <table className="w-full text-left border-separate border-spacing-0 text-xs">
+                <thead className="sticky top-0 bg-[var(--tv-bg)] text-[10px] uppercase tracking-wider text-[var(--tv-muted)]">
+                  <tr>
+                    <th className="py-2.5 px-5 border-b border-[var(--tv-border)] font-medium">Time</th>
+                    <th className="py-2.5 px-3 border-b border-[var(--tv-border)] font-medium">Company</th>
+                    <th className="py-2.5 px-3 border-b border-[var(--tv-border)] font-medium">Action</th>
+                    <th className="py-2.5 px-3 border-b border-[var(--tv-border)] text-right font-medium">Qty</th>
+                    <th className="py-2.5 px-3 border-b border-[var(--tv-border)] text-right font-medium">Fill Price</th>
+                    <th className="py-2.5 px-3 border-b border-[var(--tv-border)] text-right font-medium">Value</th>
+                    <th className="py-2.5 px-5 border-b border-[var(--tv-border)] text-right font-medium">Realized P&amp;L</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--tv-border)]/45">
+                  {transactions.map((t) => {
+                    const info = stocks[t.symbol];
+                    return (
+                      <tr key={t.id} className="hover:bg-[var(--tv-elevated)]/45 transition-colors">
+                        <td className="py-2.5 px-5 font-mono text-[11px] text-[var(--tv-muted)] tabular-nums">
+                          {new Date(t.created_at).toLocaleTimeString("en-IN", { hour12: false })}
+                        </td>
+                        <th scope="row" className="py-2.5 px-3 font-normal text-left">
+                          <button
+                            type="button"
+                            onClick={() => onOpenTickerInFloor(t.symbol)}
+                            className="flex items-center gap-2 text-left hover:text-[#5689E8] transition-colors"
+                          >
+                            <CompanyIcon
+                              symbol={t.symbol}
+                              companyName={info?.company_name}
+                              sector={info?.sector}
+                              size="sm"
+                            />
+                            <span className="font-mono font-semibold text-[var(--tv-text)]">{t.symbol}</span>
+                            {info?.company_name && (
+                              <span className="hidden md:inline text-[11px] text-[var(--tv-muted)] truncate max-w-[160px]">
+                                {info.company_name}
+                              </span>
+                            )}
+                          </button>
+                        </th>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono font-semibold text-[10px] ${getActionBadgeClass(
+                              t.action
+                            )}`}
+                          >
+                            {t.action}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--tv-text)]">
+                          {t.quantity}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--tv-text)]">
+                          ₹{t.execution_price.toFixed(2)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--tv-muted)]">
+                          ₹{formatInr(t.total_amount)}
+                        </td>
+                        <td
+                          className={`py-2.5 px-5 text-right font-mono tabular-nums ${
+                            t.realized_pnl > 0
+                              ? "text-[#12A88F]"
+                              : t.realized_pnl < 0
+                              ? "text-[#DC4C5A]"
+                              : "text-[var(--tv-muted)]"
+                          }`}
+                        >
+                          {t.realized_pnl !== 0
+                            ? `${t.realized_pnl > 0 ? "+" : ""}₹${formatInr(t.realized_pnl)}`
+                            : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

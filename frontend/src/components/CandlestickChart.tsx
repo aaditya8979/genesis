@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { KeyboardEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, Clock, History, Radio } from "lucide-react";
 import {
   ColorType,
   CrosshairMode,
@@ -12,8 +12,9 @@ import {
   createChart,
 } from "lightweight-charts";
 import { CandleBar, TimeframeSec } from "../lib/types";
-import { getSymbolBadgeColor, useResolvedTheme } from "../lib/theme";
+import { useResolvedTheme } from "../lib/theme";
 import { useMarketStore } from "../store/useMarketStore";
+import { CompanyIcon } from "./CompanyIcon";
 
 function resampleCandles(bars5s: CandleBar[] | undefined, tfSec: TimeframeSec): CandleBar[] {
   if (!bars5s || bars5s.length === 0) return [];
@@ -59,22 +60,25 @@ function formatIstClock(unixSec: number): string {
   });
 }
 
+const LIVE_RIGHT_OFFSET = 6;
+const MIN_HANDLE_PCT = 6;
+
 const CHART_PALETTE = {
   dark: {
-    bg: "#0F0F0F",
-    text: "#8A8A8A",
-    grid: "rgba(255, 255, 255, 0.045)",
-    border: "#2A2A2A",
-    crosshair: "#4D4D4D",
-    crosshairLabel: "#262626",
+    bg: "#0B0E14",
+    text: "#929DAD",
+    grid: "rgba(232, 236, 242, 0.035)",
+    border: "#26303D",
+    crosshair: "#4A5668",
+    crosshairLabel: "#171F2A",
   },
   light: {
-    bg: "#FFFFFF",
-    text: "#6A6D78",
-    grid: "rgba(224, 227, 235, 0.7)",
-    border: "#E0E3EB",
-    crosshair: "#9598A1",
-    crosshairLabel: "#131722",
+    bg: "#F6F8FB",
+    text: "#64748B",
+    grid: "rgba(15, 23, 42, 0.05)",
+    border: "#E2E8F0",
+    crosshair: "#94A3B8",
+    crosshairLabel: "#0F172A",
   },
 };
 
@@ -87,21 +91,39 @@ export function CandlestickChart() {
   const entryPriceLineRef = useRef<IPriceLine | null>(null);
   const hasFittedWidthRef = useRef<boolean>(false);
 
+  // Direct DOM refs for 60fps OHLCV & timeline slider updates without React re-renders
   const oRef = useRef<HTMLSpanElement | null>(null);
   const hRef = useRef<HTMLSpanElement | null>(null);
   const lRef = useRef<HTMLSpanElement | null>(null);
   const cRef = useRef<HTMLSpanElement | null>(null);
   const chgRef = useRef<HTMLSpanElement | null>(null);
   const volRef = useRef<HTMLSpanElement | null>(null);
+  const candleTimeRef = useRef<HTMLSpanElement | null>(null);
 
-  const [showHudQuotes, setShowHudQuotes] = useState(true);
+  const sliderTrackRef = useRef<HTMLDivElement | null>(null);
+  const sliderHandleRef = useRef<HTMLDivElement | null>(null);
+  const sliderPastFillRef = useRef<HTMLDivElement | null>(null);
+  const windowLabelRef = useRef<HTMLSpanElement | null>(null);
+
+  const isFollowingLiveRef = useRef<boolean>(true);
+  const isDraggingSliderRef = useRef<boolean>(false);
+  const dragCtxRef = useRef<{
+    startX: number;
+    startFrom: number;
+    span: number;
+    trackWidth: number;
+    rafId: number | null;
+  } | null>(null);
+
+  const [isFollowingLive, setIsFollowingLive] = useState(true);
+  const [isDraggingSlider, setIsDraggingSlider] = useState(false);
   const [clockText, setClockText] = useState(() =>
     new Date().toLocaleTimeString("en-IN", { hour12: false })
   );
 
   const selectedSymbol = useMarketStore((s) => s.selectedSymbol);
   const stock = useMarketStore((s) => s.stocks[s.selectedSymbol]);
-  const portfolio = useMarketStore((s) => s.portfolio);
+  const holdings = useMarketStore((s) => s.portfolio?.holdings);
   const isMarketOpen = useMarketStore((s) => s.isMarketOpen);
   const timeframeSec = useMarketStore((s) => s.timeframeSec);
   const rawBars = useMarketStore((s) => s.candles[s.selectedSymbol]);
@@ -116,7 +138,6 @@ export function CandlestickChart() {
   const dispatchChartCommand = useMarketStore((s) => s.dispatchChartCommand);
   const setAutoScale = useMarketStore((s) => s.setAutoScale);
   const setPriceScaleMode = useMarketStore((s) => s.setPriceScaleMode);
-  const setPreferredOrderTab = useMarketStore((s) => s.setPreferredOrderTab);
 
   const resampled = useMemo(() => resampleCandles(rawBars, timeframeSec), [rawBars, timeframeSec]);
   const latestBarRef = useRef<CandleBar | null>(null);
@@ -124,13 +145,16 @@ export function CandlestickChart() {
   resampledRef.current = resampled;
   latestBarRef.current = resampled.length > 0 ? resampled[resampled.length - 1] : null;
 
-  const paintOhlcDom = (bar: CandleBar | null) => {
+  const paintOhlcDom = (bar: CandleBar | null, isCrosshairHover = false) => {
     if (!bar) return;
     const isUp = bar.close >= bar.open;
-    const cls = isUp ? "text-[#089981]" : "text-[#F23645]";
+    const cls = isUp ? "text-[#12A88F]" : "text-[#DC4C5A]";
     const delta = bar.close - bar.open;
     const pct = bar.open > 0 ? (delta / bar.open) * 100 : 0;
 
+    if (candleTimeRef.current) {
+      candleTimeRef.current.textContent = isCrosshairHover ? `@ ${formatIstClock(bar.time)}` : "Latest";
+    }
     if (oRef.current) {
       oRef.current.textContent = bar.open.toFixed(2);
       oRef.current.className = `font-mono tabular-nums ${cls}`;
@@ -155,6 +179,59 @@ export function CandlestickChart() {
       volRef.current.textContent = formatVol(bar.volume);
     }
   };
+
+  /** Updates the horizontal timeline slider handle & visible timestamp label directly in the DOM. */
+  const syncSliderDom = useCallback((range: { from: number; to: number } | null) => {
+    const bars = resampledRef.current;
+    const len = bars.length;
+    const handle = sliderHandleRef.current;
+    const pastFill = sliderPastFillRef.current;
+    const winLabel = windowLabelRef.current;
+
+    if (!range || len === 0) {
+      if (handle) {
+        handle.style.left = "0%";
+        handle.style.width = "100%";
+      }
+      if (pastFill) pastFill.style.width = "0%";
+      if (winLabel) winLabel.textContent = "—";
+      return;
+    }
+
+    const totalSpan = Math.max(1, len + LIVE_RIGHT_OFFSET);
+
+    const rawStartPct = (Math.max(0, Math.min(totalSpan, range.from)) / totalSpan) * 100;
+    const rawEndPct = (Math.max(0, Math.min(totalSpan, range.to)) / totalSpan) * 100;
+    const widthPct = Math.min(100, Math.max(MIN_HANDLE_PCT, rawEndPct - rawStartPct));
+    const leftPct = Math.max(0, Math.min(100 - widthPct, rawStartPct));
+
+    if (handle) {
+      handle.style.left = `${leftPct.toFixed(2)}%`;
+      handle.style.width = `${widthPct.toFixed(2)}%`;
+    }
+    if (pastFill) {
+      pastFill.style.width = `${leftPct.toFixed(2)}%`;
+    }
+
+    const startIdx = Math.max(0, Math.min(len - 1, Math.floor(range.from)));
+    const endIdx = Math.max(startIdx, Math.min(len - 1, Math.floor(range.to - 0.01)));
+    const liveNow = range.to >= len - 1.25;
+
+    if (winLabel) {
+      winLabel.textContent = `${liveNow ? "Live" : "History"} · ${formatIstClock(bars[startIdx].time)} – ${formatIstClock(
+        bars[endIdx].time
+      )}`;
+    }
+
+    // Determine whether latest live candle is in view
+    if (liveNow !== isFollowingLiveRef.current) {
+      isFollowingLiveRef.current = liveNow;
+      setIsFollowingLive(liveNow);
+      chartRef.current?.timeScale().applyOptions({
+        shiftVisibleRangeOnNewBar: liveNow,
+      });
+    }
+  }, []);
 
   useEffect(() => {
     const t = window.setInterval(() => {
@@ -193,7 +270,7 @@ export function CandlestickChart() {
       rightPriceScale: {
         borderColor: pal.border,
         autoScale: true,
-        scaleMargins: { top: 0.12, bottom: 0.25 },
+        scaleMargins: { top: 0.1, bottom: 0.22 },
       },
       timeScale: {
         borderColor: pal.border,
@@ -201,7 +278,7 @@ export function CandlestickChart() {
         secondsVisible: true,
         barSpacing: 9,
         minBarSpacing: 2,
-        rightOffset: 8,
+        rightOffset: LIVE_RIGHT_OFFSET,
         shiftVisibleRangeOnNewBar: true,
         lockVisibleTimeRangeOnResize: false,
         tickMarkFormatter: (time: number) => formatIstClock(time),
@@ -221,12 +298,12 @@ export function CandlestickChart() {
     });
 
     const candleSeries = chart.addCandlestickSeries({
-      upColor: "#089981",
-      downColor: "#F23645",
-      borderUpColor: "#089981",
-      borderDownColor: "#F23645",
-      wickUpColor: "#089981",
-      wickDownColor: "#F23645",
+      upColor: "#12A88F",
+      downColor: "#DC4C5A",
+      borderUpColor: "#12A88F",
+      borderDownColor: "#DC4C5A",
+      wickUpColor: "#12A88F",
+      wickDownColor: "#DC4C5A",
     });
 
     const volumeSeries = chart.addHistogramSeries({
@@ -236,7 +313,7 @@ export function CandlestickChart() {
       priceLineVisible: false,
     });
     chart.priceScale("vol").applyOptions({
-      scaleMargins: { top: 0.84, bottom: 0 },
+      scaleMargins: { top: 0.85, bottom: 0 },
       visible: false,
     });
 
@@ -248,18 +325,28 @@ export function CandlestickChart() {
       const cData = param.seriesData.get(candleSeries) as CandleBar | undefined;
       const vData = param.seriesData.get(volumeSeries) as { value?: number } | undefined;
       if (cData && typeof cData.open === "number") {
-        paintOhlcDom({
-          time: Number(cData.time),
-          open: cData.open,
-          high: cData.high,
-          low: cData.low,
-          close: cData.close,
-          volume: vData?.value ?? 0,
-        });
+        paintOhlcDom(
+          {
+            time: Number(cData.time),
+            open: cData.open,
+            high: cData.high,
+            low: cData.low,
+            close: cData.close,
+            volume: vData?.value ?? 0,
+          },
+          true
+        );
       } else {
         paintOhlcDom(latestBarRef.current);
       }
     });
+
+    const onVisibleLogicalRangeChange = (range: { from: number; to: number } | null) => {
+      if (!isDraggingSliderRef.current) {
+        syncSliderDom(range);
+      }
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onVisibleLogicalRangeChange);
 
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
@@ -276,7 +363,7 @@ export function CandlestickChart() {
             const visibleWindow = Math.min(Math.max(len, 24), 40);
             chart.timeScale().setVisibleLogicalRange({
               from: Math.max(-2, len - visibleWindow),
-              to: len + 6,
+              to: len + LIVE_RIGHT_OFFSET,
             });
             chart.priceScale("right").applyOptions({ autoScale: true });
           }
@@ -290,6 +377,7 @@ export function CandlestickChart() {
       renderedKeyRef.current = "";
       renderedLenRef.current = 0;
       firstTimeRef.current = 0;
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onVisibleLogicalRangeChange);
       resizeObserver.disconnect();
       chart.remove();
       chartRef.current = null;
@@ -297,7 +385,7 @@ export function CandlestickChart() {
       volumeSeriesRef.current = null;
       entryPriceLineRef.current = null;
     };
-  }, []);
+  }, [syncSliderDom]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -369,12 +457,16 @@ export function CandlestickChart() {
         resampled.map((b) => ({
           time: b.time as Time,
           value: b.volume,
-          color: b.close >= b.open ? "rgba(8, 153, 129, 0.34)" : "rgba(242, 54, 69, 0.34)",
+          color: b.close >= b.open ? "rgba(18, 168, 143, 0.24)" : "rgba(220, 76, 90, 0.24)",
         }))
       );
 
       const len = resampled.length;
       const visibleWindow = Math.min(Math.max(len, 24), 40);
+      isFollowingLiveRef.current = true;
+      setIsFollowingLive(true);
+      chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: true });
+
       const applyRange = () => {
         const activeChart = chartRef.current;
         if (!activeChart) return;
@@ -382,10 +474,12 @@ export function CandlestickChart() {
         const w = containerRef.current?.clientWidth ?? 0;
         if (w > 120) {
           hasFittedWidthRef.current = true;
-          activeChart.timeScale().setVisibleLogicalRange({
+          const nextRange = {
             from: Math.max(-2, len - visibleWindow),
-            to: len + 6,
-          });
+            to: len + LIVE_RIGHT_OFFSET,
+          };
+          activeChart.timeScale().setVisibleLogicalRange(nextRange);
+          syncSliderDom(nextRange);
         }
       };
       setAutoScale(true);
@@ -409,14 +503,23 @@ export function CandlestickChart() {
         vs.update({
           time: b.time as Time,
           value: b.volume,
-          color: b.close >= b.open ? "rgba(8, 153, 129, 0.34)" : "rgba(242, 54, 69, 0.34)",
+          color: b.close >= b.open ? "rgba(18, 168, 143, 0.24)" : "rgba(220, 76, 90, 0.24)",
         });
       }
       renderedLenRef.current = resampled.length;
+
+      // Refresh slider track proportions as new live bars arrive (without jumping historical view)
+      if (!isDraggingSliderRef.current) {
+        syncSliderDom(chart.timeScale().getVisibleLogicalRange());
+      }
     }
 
     paintOhlcDom(resampled[resampled.length - 1]);
+  }, [resampled, selectedSymbol, timeframeSec, setAutoScale, syncSliderDom]);
 
+  useEffect(() => {
+    const cs = candleSeriesRef.current;
+    if (!cs) return;
     if (showEraMarkers && chartMarkers.length > 0 && resampled.length > 0) {
       const minBarTime = resampled[0].time;
       const relevant = chartMarkers.filter(
@@ -439,7 +542,7 @@ export function CandlestickChart() {
         validMarkers.push({
           time: m.time as Time,
           position: "aboveBar",
-          color: m.color || "#F59E0B",
+          color: m.color || "#D99A38",
           shape: "arrowDown",
           text: m.label.slice(0, 14),
         });
@@ -448,7 +551,7 @@ export function CandlestickChart() {
     } else {
       cs.setMarkers([]);
     }
-  }, [resampled, selectedSymbol, timeframeSec, chartMarkers, showEraMarkers]);
+  }, [selectedSymbol, timeframeSec, chartMarkers, showEraMarkers, resampled.length]);
 
   useEffect(() => {
     const cs = candleSeriesRef.current;
@@ -459,19 +562,19 @@ export function CandlestickChart() {
     }
     if (!showEntryLine) return;
 
-    const holding = portfolio?.holdings.find((h) => h.symbol === selectedSymbol);
+    const holding = holdings?.find((h) => h.symbol === selectedSymbol);
     if (holding) {
       const isLong = holding.position_type === "LONG";
       entryPriceLineRef.current = cs.createPriceLine({
         price: holding.avg_entry_price,
-        color: isLong ? "#089981" : "#F59E0B",
+        color: isLong ? "#12A88F" : "#D99A38",
         lineWidth: 1,
         lineStyle: 2,
         axisLabelVisible: true,
         title: `${holding.position_type} ${holding.quantity} @ ₹${holding.avg_entry_price.toFixed(2)}`,
       });
     }
-  }, [selectedSymbol, portfolio?.holdings, showEntryLine, resampled.length]);
+  }, [selectedSymbol, holdings, showEntryLine]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -482,17 +585,26 @@ export function CandlestickChart() {
 
     if (chartCommand === "FIT") {
       const w = Math.min(Math.max(len, 24), 40);
-      ts.setVisibleLogicalRange({ from: Math.max(-2, len - w), to: len + 6 });
+      isFollowingLiveRef.current = true;
+      setIsFollowingLive(true);
+      ts.applyOptions({ shiftVisibleRangeOnNewBar: true });
+      ts.setVisibleLogicalRange({ from: Math.max(-2, len - w), to: len + LIVE_RIGHT_OFFSET });
       chart.priceScale("right").applyOptions({ autoScale: true });
       setAutoScale(true);
     } else if (chartCommand === "RANGE_ALL") {
       ts.fitContent();
     } else if (chartCommand === "RANGE_10M") {
       const bars = Math.max(10, Math.round(600 / timeframeSec));
-      ts.setVisibleLogicalRange({ from: Math.max(-2, len - bars), to: len + 6 });
+      isFollowingLiveRef.current = true;
+      setIsFollowingLive(true);
+      ts.applyOptions({ shiftVisibleRangeOnNewBar: true });
+      ts.setVisibleLogicalRange({ from: Math.max(-2, len - bars), to: len + LIVE_RIGHT_OFFSET });
     } else if (chartCommand === "RANGE_30M") {
       const bars = Math.max(15, Math.round(1800 / timeframeSec));
-      ts.setVisibleLogicalRange({ from: Math.max(-2, len - bars), to: len + 6 });
+      isFollowingLiveRef.current = true;
+      setIsFollowingLive(true);
+      ts.applyOptions({ shiftVisibleRangeOnNewBar: true });
+      ts.setVisibleLogicalRange({ from: Math.max(-2, len - bars), to: len + LIVE_RIGHT_OFFSET });
     } else if (chartCommand === "ZOOM_IN" || chartCommand === "ZOOM_OUT") {
       const range = ts.getVisibleLogicalRange();
       if (range) {
@@ -507,146 +619,339 @@ export function CandlestickChart() {
     }
   }, [chartCommandNonce, chartCommand, timeframeSec, setAutoScale]);
 
-  const spotPrice = stock?.price ?? 0;
-  const badgeColor = getSymbolBadgeColor(selectedSymbol);
+  const jumpToLive = useCallback(() => {
+    const chart = chartRef.current;
+    const len = resampledRef.current.length;
+    if (!chart || len === 0) return;
+
+    const ts = chart.timeScale();
+    const currentRange = ts.getVisibleLogicalRange();
+    const currentSpan = currentRange ? Math.max(12, Math.min(len + 8, currentRange.to - currentRange.from)) : Math.min(Math.max(len, 24), 40);
+
+    isFollowingLiveRef.current = true;
+    setIsFollowingLive(true);
+    ts.applyOptions({ shiftVisibleRangeOnNewBar: true });
+
+    const nextRange = {
+      from: Math.max(-2, len + LIVE_RIGHT_OFFSET - currentSpan),
+      to: len + LIVE_RIGHT_OFFSET,
+    };
+    ts.setVisibleLogicalRange(nextRange);
+    syncSliderDom(nextRange);
+  }, [syncSliderDom]);
+
+  const applySliderFrom = useCallback(
+    (targetFrom: number, span: number) => {
+      const chart = chartRef.current;
+      const len = resampledRef.current.length;
+      if (!chart || len === 0) return;
+
+      const totalSpan = len + LIVE_RIGHT_OFFSET;
+      const maxFrom = Math.max(0, totalSpan - span);
+      const clampedFrom = Math.max(0, Math.min(maxFrom, targetFrom));
+      const nextRange = {
+        from: clampedFrom,
+        to: clampedFrom + span,
+      };
+      chart.timeScale().setVisibleLogicalRange(nextRange);
+      syncSliderDom(nextRange);
+    },
+    [syncSliderDom]
+  );
+
+  const handleSliderPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const track = sliderTrackRef.current;
+    const chart = chartRef.current;
+    const len = resampledRef.current.length;
+    if (!track || !chart || len <= 1) return;
+
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    document.body.style.userSelect = "none";
+
+    isDraggingSliderRef.current = true;
+    setIsDraggingSlider(true);
+
+    const rect = track.getBoundingClientRect();
+    const currentRange = chart.timeScale().getVisibleLogicalRange();
+    const totalSpan = len + LIVE_RIGHT_OFFSET;
+    const span = currentRange
+      ? Math.max(8, Math.min(totalSpan, currentRange.to - currentRange.from))
+      : Math.min(Math.max(len, 24), 40);
+    const currentFrom = currentRange ? Math.max(0, currentRange.from) : Math.max(0, totalSpan - span);
+
+    const clickedInsideHandle =
+      sliderHandleRef.current &&
+      (e.target === sliderHandleRef.current || sliderHandleRef.current.contains(e.target as Node));
+
+    let startFrom = currentFrom;
+    if (!clickedInsideHandle) {
+      const clickRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      startFrom = clickRatio * totalSpan - span / 2;
+      applySliderFrom(startFrom, span);
+      const updatedRange = chart.timeScale().getVisibleLogicalRange();
+      startFrom = updatedRange ? Math.max(0, updatedRange.from) : startFrom;
+    }
+
+    dragCtxRef.current = {
+      startX: e.clientX,
+      startFrom,
+      span,
+      trackWidth: Math.max(1, rect.width),
+      rafId: null,
+    };
+  };
+
+  const handleSliderPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const ctx = dragCtxRef.current;
+    const len = resampledRef.current.length;
+    if (!ctx || len <= 1) return;
+
+    const totalSpan = len + LIVE_RIGHT_OFFSET;
+    const deltaRatio = (e.clientX - ctx.startX) / ctx.trackWidth;
+    const nextFrom = ctx.startFrom + deltaRatio * totalSpan;
+
+    if (ctx.rafId !== null) cancelAnimationFrame(ctx.rafId);
+    ctx.rafId = requestAnimationFrame(() => {
+      applySliderFrom(nextFrom, ctx.span);
+    });
+  };
+
+  const finishSliderDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const ctx = dragCtxRef.current;
+    if (!ctx) return;
+    if (ctx.rafId !== null) cancelAnimationFrame(ctx.rafId);
+    dragCtxRef.current = null;
+
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    document.body.style.userSelect = "";
+    isDraggingSliderRef.current = false;
+    setIsDraggingSlider(false);
+
+    const chart = chartRef.current;
+    if (chart) {
+      syncSliderDom(chart.timeScale().getVisibleLogicalRange());
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      document.body.style.userSelect = "";
+      if (dragCtxRef.current?.rafId) {
+        cancelAnimationFrame(dragCtxRef.current.rafId);
+      }
+    };
+  }, []);
+
+  const handleSliderKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const chart = chartRef.current;
+    const len = resampledRef.current.length;
+    if (!chart || len <= 1) return;
+    const range = chart.timeScale().getVisibleLogicalRange();
+    if (!range) return;
+    const span = Math.max(8, range.to - range.from);
+    const step = Math.max(2, Math.round(span * 0.2));
+
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      applySliderFrom(range.from - step, span);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      applySliderFrom(range.from + step, span);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      applySliderFrom(0, span);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      jumpToLive();
+    }
+  };
+
   const tfLabel = timeframeSec === 60 ? "1m" : `${timeframeSec}s`;
+  const oldestTimeText = resampled.length > 0 ? formatIstClock(resampled[0].time) : "—";
 
   return (
-    <div className="relative flex flex-col w-full h-full min-h-[380px] bg-[var(--tv-bg)] select-none">
-      {/* TradingView Canvas Wrapper */}
+    <div className="flex flex-col w-full h-full min-h-[320px] lg:min-h-0 bg-[var(--tv-bg)] select-none">
+      {/* Clean Dedicated Chart Header Bar */}
+      <div className="min-h-9 px-3 lg:px-4 py-1 border-b border-[var(--tv-border)]/70 bg-[var(--tv-bg)] flex flex-wrap items-center justify-between gap-x-4 gap-y-1 shrink-0">
+        <div className="flex items-center gap-2 text-xs min-w-0">
+          <CompanyIcon
+            symbol={selectedSymbol}
+            companyName={stock?.company_name}
+            sector={stock?.sector}
+            size="sm"
+          />
+          <span className="font-mono font-bold text-[var(--tv-text)]">{selectedSymbol}</span>
+          <span className="text-[var(--tv-muted)] hidden sm:inline truncate">
+            {stock?.company_name || selectedSymbol}
+          </span>
+          <span className="text-[var(--tv-border)]">·</span>
+          <span className="font-mono text-[11px] font-medium text-[var(--tv-muted)]">{tfLabel}</span>
+          <span
+            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium ${
+              isMarketOpen
+                ? "bg-[#12A88F]/12 text-[#12A88F]"
+                : "bg-[#DC4C5A]/12 text-[#DC4C5A]"
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${isMarketOpen ? "bg-[#12A88F]" : "bg-[#DC4C5A]"}`} />
+            {isMarketOpen ? "Live" : "Paused"}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono tabular-nums">
+          <span
+            ref={candleTimeRef}
+            title="Timestamp of the inspected candle (hover chart to inspect historical bars)"
+            className="px-1.5 py-0.2 rounded bg-[var(--tv-surface)] border border-[var(--tv-border)] text-[10px] text-[var(--tv-muted)]"
+          >
+            Latest
+          </span>
+          <span className="text-[var(--tv-muted)]">
+            O <span ref={oRef}>—</span>
+          </span>
+          <span className="text-[var(--tv-muted)]">
+            H <span ref={hRef}>—</span>
+          </span>
+          <span className="text-[var(--tv-muted)]">
+            L <span ref={lRef}>—</span>
+          </span>
+          <span className="text-[var(--tv-muted)]">
+            C <span ref={cRef}>—</span>
+          </span>
+          <span ref={chgRef}>—</span>
+          <span className="text-[var(--tv-muted)]">
+            Vol <span ref={volRef} className="text-[var(--tv-text)] font-medium">—</span>
+          </span>
+        </div>
+      </div>
+
+      {/* Uninterrupted Candlestick Canvas */}
       <div
         className="relative flex-1 min-h-0 w-full"
         onDoubleClick={() => dispatchChartCommand("FIT")}
       >
-        {/* Top-Left TradingView OHLCV Legend + Instant Sell/Buy Quote Boxes */}
-        <div className="pointer-events-none absolute top-2.5 left-3 right-20 z-10 flex flex-col gap-1.5">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-            <div className="flex items-center gap-1.5">
-              <span
-                className="w-5 h-5 rounded-full text-[9px] font-bold text-white flex items-center justify-center shrink-0"
-                style={{ backgroundColor: badgeColor }}
-              >
-                {selectedSymbol.slice(0, 2)}
-              </span>
-              <span className="font-semibold text-[var(--tv-text)]">
-                {stock?.company_name || selectedSymbol}
-              </span>
-              <span className="text-[var(--tv-muted)]">·</span>
-              <span className="font-mono text-[11px] font-semibold text-[var(--tv-text)]">{tfLabel}</span>
-              <span className="text-[var(--tv-muted)]">·</span>
-              <span className="text-[11px] text-[var(--tv-muted)] font-medium">GENESIS</span>
-            </div>
-
-            <span
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
-                isMarketOpen
-                  ? "bg-[#089981]/15 text-[#089981]"
-                  : "bg-[#F23645]/15 text-[#F23645]"
-              }`}
-            >
-              <span className={`w-1.5 h-1.5 rounded-full ${isMarketOpen ? "bg-[#089981]" : "bg-[#F23645]"}`} />
-              {isMarketOpen ? "Live" : "Paused"}
-            </span>
-
-            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums">
-              <span className="text-[var(--tv-muted)]">
-                O<span ref={oRef} className="ml-0.5">—</span>
-              </span>
-              <span className="text-[var(--tv-muted)]">
-                H<span ref={hRef} className="ml-0.5">—</span>
-              </span>
-              <span className="text-[var(--tv-muted)]">
-                L<span ref={lRef} className="ml-0.5">—</span>
-              </span>
-              <span className="text-[var(--tv-muted)]">
-                C<span ref={cRef} className="ml-0.5">—</span>
-              </span>
-              <span ref={chgRef} className="ml-0.5">—</span>
-            </div>
-          </div>
-
-          {showHudQuotes && (
-            <div className="pointer-events-auto flex items-center gap-2 w-fit">
-              <button
-                type="button"
-                onClick={() => setPreferredOrderTab("SELL")}
-                className="px-2.5 py-1 rounded border border-[#F23645]/75 bg-[var(--tv-bg)]/95 hover:bg-[#F23645]/10 transition-colors flex flex-col items-center leading-tight"
-                title="Switch Order Ticket to SELL"
-              >
-                <span className="font-mono text-[11px] font-bold text-[#F23645] tabular-nums">
-                  {spotPrice.toFixed(2)}
-                </span>
-                <span className="text-[9px] font-bold uppercase tracking-wider text-[#F23645]">
-                  SELL
-                </span>
-              </button>
-
-              <span className="font-mono text-[10px] text-[var(--tv-muted)] tabular-nums">0.00</span>
-
-              <button
-                type="button"
-                onClick={() => setPreferredOrderTab("BUY")}
-                className="px-2.5 py-1 rounded border border-[#2962FF]/80 bg-[var(--tv-bg)]/95 hover:bg-[#2962FF]/10 transition-colors flex flex-col items-center leading-tight"
-                title="Switch Order Ticket to BUY"
-              >
-                <span className="font-mono text-[11px] font-bold text-[#2962FF] tabular-nums">
-                  {spotPrice.toFixed(2)}
-                </span>
-                <span className="text-[9px] font-bold uppercase tracking-wider text-[#2962FF]">
-                  BUY
-                </span>
-              </button>
-            </div>
-          )}
-
-          <div className="flex items-center gap-2 text-[11px] font-mono text-[var(--tv-muted)] tabular-nums">
-            <span>
-              Vol <span ref={volRef} className="text-[#089981] font-semibold">—</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowHudQuotes((v) => !v)}
-              title={showHudQuotes ? "Collapse Buy/Sell Overlay" : "Expand Buy/Sell Overlay"}
-              className="pointer-events-auto p-0.5 rounded border border-[var(--tv-border)] bg-[var(--tv-surface)]/80 hover:bg-[var(--tv-hover)] text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
-            >
-              {showHudQuotes ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-            </button>
-          </div>
-        </div>
-
         <div ref={containerRef} className="w-full h-full" />
       </div>
 
-      {/* Bottom TradingView Range & Scale Bar */}
-      <div className="h-8 border-t border-[var(--tv-border)] bg-[var(--tv-bg)] px-3 flex items-center justify-between gap-2 text-[11px] shrink-0">
+      {/* Horizontal Chart History Navigation Slider */}
+      <div className="h-7 border-t border-[var(--tv-border)]/80 bg-[var(--tv-bg)] px-3 lg:px-4 flex items-center gap-2.5 text-[10px] font-mono shrink-0">
+        <span
+          title="Oldest loaded candle timestamp"
+          className="text-[var(--tv-muted)] tabular-nums shrink-0 hidden sm:inline-flex items-center gap-1"
+        >
+          <History className="w-3 h-3" strokeWidth={1.75} />
+          {oldestTimeText}
+        </span>
+
+        {/* Interactive Timeline Track */}
+        <div
+          ref={sliderTrackRef}
+          role="slider"
+          aria-label="Navigate historical candles"
+          aria-valuemin={0}
+          aria-valuemax={Math.max(1, resampled.length)}
+          aria-valuetext={isFollowingLive ? "Following latest live candles" : "Inspecting historical candles"}
+          tabIndex={0}
+          onPointerDown={handleSliderPointerDown}
+          onPointerMove={handleSliderPointerMove}
+          onPointerUp={finishSliderDrag}
+          onPointerCancel={finishSliderDrag}
+          onKeyDown={handleSliderKeyDown}
+          title="Drag left for older candles, right for latest candles (Arrow keys / Home / End supported)"
+          className="relative flex-1 h-5 flex items-center cursor-pointer touch-none group focus:outline-none"
+        >
+          {/* Base History Track */}
+          <div className="relative w-full h-2.5 rounded-full bg-[var(--tv-surface)] border border-[var(--tv-border)] overflow-hidden">
+            {/* Past history subtle fill before visible window */}
+            <div
+              ref={sliderPastFillRef}
+              className="absolute inset-y-0 left-0 bg-[var(--tv-elevated)]/85"
+              style={{ width: "0%" }}
+            />
+            {/* Live end marker on extreme right */}
+            <div className="absolute inset-y-0 right-0 w-1 bg-[#12A88F]" />
+          </div>
+
+          {/* Draggable Visible Window Thumb */}
+          <div
+            ref={sliderHandleRef}
+            className={`absolute top-0.5 bottom-0.5 rounded-full border shadow-sm transition-colors flex items-center justify-between px-1.5 ${
+              isDraggingSlider
+                ? "bg-[#5689E8]/35 border-[#5689E8]"
+                : isFollowingLive
+                ? "bg-[#12A88F]/20 border-[#12A88F]/75 group-hover:bg-[#12A88F]/30"
+                : "bg-[#5689E8]/28 border-[#5689E8] group-hover:bg-[#5689E8]/40"
+            }`}
+            style={{ left: "0%", width: "100%" }}
+          >
+            <span className="w-0.5 h-2 rounded-full bg-[var(--tv-text)]/50 pointer-events-none" />
+            <span className="w-4 h-0.5 rounded-full bg-[var(--tv-text)]/70 pointer-events-none" />
+            <span className="w-0.5 h-2 rounded-full bg-[var(--tv-text)]/50 pointer-events-none" />
+          </div>
+        </div>
+
+        <span
+          ref={windowLabelRef}
+          title="Currently visible candle time range"
+          className="text-[var(--tv-muted)] tabular-nums shrink-0 hidden sm:inline"
+        >
+          —
+        </span>
+
+        <button
+          type="button"
+          onClick={jumpToLive}
+          title={isFollowingLive ? "Following latest live candles" : "Snap back to the latest live candles"}
+          className={`px-2 py-0.5 rounded border text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors ${
+            isFollowingLive
+              ? "bg-[#12A88F]/12 text-[#12A88F] border-[#12A88F]/30"
+              : "bg-[#5689E8] hover:bg-[#4276D6] text-white border-[#5689E8]"
+          }`}
+        >
+          <Radio className="w-2.5 h-2.5" strokeWidth={2} />
+          <span>{isFollowingLive ? "LIVE" : "Go Live"}</span>
+          {!isFollowingLive && <ArrowRight className="w-2.5 h-2.5" strokeWidth={2} />}
+        </button>
+      </div>
+
+      {/* Bottom Range & Scale Bar */}
+      <div className="h-8 border-t border-[var(--tv-border)] bg-[var(--tv-surface)] px-3 lg:px-4 flex items-center justify-between gap-2 text-[11px] shrink-0">
         <div className="flex items-center gap-1">
           {[
-            { label: "10m", cmd: "RANGE_10M" as const },
-            { label: "30m", cmd: "RANGE_30M" as const },
-            { label: "Fit", cmd: "FIT" as const },
-            { label: "All", cmd: "RANGE_ALL" as const },
+            { label: "10m", cmd: "RANGE_10M" as const, title: "Last 10 minutes" },
+            { label: "30m", cmd: "RANGE_30M" as const, title: "Last 30 minutes" },
+            { label: "Fit", cmd: "FIT" as const, title: "Fit recent candles" },
+            { label: "All", cmd: "RANGE_ALL" as const, title: "Fit full session" },
           ].map((btn) => (
             <button
               key={btn.label}
               type="button"
+              title={btn.title}
               onClick={() => dispatchChartCommand(btn.cmd)}
-              className="px-2 py-0.5 rounded font-medium text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-hover)] transition-colors"
+              className="px-2 py-0.5 rounded-md font-medium text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] transition-colors"
             >
               {btn.label}
             </button>
           ))}
         </div>
 
-        <div className="flex items-center gap-2.5 font-mono">
-          <span className="text-[var(--tv-muted)] tabular-nums hidden sm:inline">{clockText} IST</span>
-          <span className="text-[var(--tv-muted)] hidden sm:inline">|</span>
+        <div className="flex items-center gap-2 font-mono">
+          <span className="text-[var(--tv-muted)] tabular-nums hidden sm:inline-flex items-center gap-1">
+            <Clock className="w-3 h-3" strokeWidth={1.75} />
+            {clockText} IST
+          </span>
+          <span className="text-[var(--tv-border)] hidden sm:inline">|</span>
           <button
             type="button"
             onClick={() => setPriceScaleMode(priceScaleMode === "PERCENT" ? "NORMAL" : "PERCENT")}
-            title="Toggle Percentage Scale"
+            title="Toggle Percentage Price Scale"
             className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition-colors ${
               priceScaleMode === "PERCENT"
-                ? "text-[#2962FF] bg-[#2962FF]/10"
+                ? "text-[#5689E8] bg-[#5689E8]/15"
                 : "text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
             }`}
           >
@@ -655,10 +960,10 @@ export function CandlestickChart() {
           <button
             type="button"
             onClick={() => setPriceScaleMode(priceScaleMode === "LOG" ? "NORMAL" : "LOG")}
-            title="Toggle Logarithmic Scale"
+            title="Toggle Logarithmic Price Scale"
             className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition-colors ${
               priceScaleMode === "LOG"
-                ? "text-[#2962FF] bg-[#2962FF]/10"
+                ? "text-[#5689E8] bg-[#5689E8]/15"
                 : "text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
             }`}
           >
@@ -674,7 +979,7 @@ export function CandlestickChart() {
             title="Toggle Auto Price Scaling"
             className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition-colors ${
               autoScale
-                ? "text-[#2962FF] bg-[#2962FF]/10"
+                ? "text-[#5689E8] bg-[#5689E8]/15"
                 : "text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
             }`}
           >
