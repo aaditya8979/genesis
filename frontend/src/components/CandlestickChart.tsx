@@ -88,7 +88,7 @@ export function CandlestickChart() {
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
-  const entryPriceLineRef = useRef<IPriceLine | null>(null);
+  const entryPriceLinesRef = useRef<IPriceLine[]>([]);
   const hasFittedWidthRef = useRef<boolean>(false);
 
   // Direct DOM refs for 60fps OHLCV & timeline slider updates without React re-renders
@@ -135,6 +135,7 @@ export function CandlestickChart() {
   const priceScaleMode = useMarketStore((s) => s.priceScaleMode);
   const chartCommand = useMarketStore((s) => s.chartCommand);
   const chartCommandNonce = useMarketStore((s) => s.chartCommandNonce);
+  const marketResetNonce = useMarketStore((s) => s.marketResetNonce);
   const dispatchChartCommand = useMarketStore((s) => s.dispatchChartCommand);
   const setAutoScale = useMarketStore((s) => s.setAutoScale);
   const setPriceScaleMode = useMarketStore((s) => s.setPriceScaleMode);
@@ -376,14 +377,14 @@ export function CandlestickChart() {
       hasFittedWidthRef.current = false;
       renderedKeyRef.current = "";
       renderedLenRef.current = 0;
-      firstTimeRef.current = 0;
+      lastRenderedTimeRef.current = 0;
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onVisibleLogicalRangeChange);
       resizeObserver.disconnect();
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
-      entryPriceLineRef.current = null;
+      entryPriceLinesRef.current = [];
     };
   }, [syncSliderDom]);
 
@@ -426,7 +427,7 @@ export function CandlestickChart() {
 
   const renderedKeyRef = useRef<string>("");
   const renderedLenRef = useRef<number>(0);
-  const firstTimeRef = useRef<number>(0);
+  const lastRenderedTimeRef = useRef<number>(0);
 
   useEffect(() => {
     const cs = candleSeriesRef.current;
@@ -434,13 +435,13 @@ export function CandlestickChart() {
     const chart = chartRef.current;
     if (!cs || !vs || !chart || resampled.length === 0) return;
 
-    const currentKey = `${selectedSymbol}:${timeframeSec}`;
-    const firstTs = resampled[0].time;
+    const currentKey = `${selectedSymbol}:${timeframeSec}:${marketResetNonce}`;
+    const lastTs = resampled[resampled.length - 1].time;
     const needsFullReset =
       renderedKeyRef.current !== currentKey ||
       renderedLenRef.current === 0 ||
-      resampled.length < renderedLenRef.current ||
-      firstTs < firstTimeRef.current ||
+      lastTs < lastRenderedTimeRef.current ||
+      resampled.length < Math.floor(renderedLenRef.current * 0.5) ||
       (renderedLenRef.current <= 3 && resampled.length > 10);
 
     if (needsFullReset) {
@@ -488,9 +489,13 @@ export function CandlestickChart() {
 
       renderedKeyRef.current = currentKey;
       renderedLenRef.current = len;
-      firstTimeRef.current = firstTs;
+      lastRenderedTimeRef.current = lastTs;
     } else {
-      const startIdx = Math.max(0, renderedLenRef.current - 1);
+      // Update only bars >= lastRenderedTimeRef.current so ring-buffer eviction at 480 bars never resets zoom/pan
+      let startIdx = resampled.length - 1;
+      while (startIdx > 0 && resampled[startIdx - 1].time >= lastRenderedTimeRef.current) {
+        startIdx--;
+      }
       for (let i = startIdx; i < resampled.length; i++) {
         const b = resampled[i];
         cs.update({
@@ -507,6 +512,7 @@ export function CandlestickChart() {
         });
       }
       renderedLenRef.current = resampled.length;
+      lastRenderedTimeRef.current = lastTs;
 
       // Refresh slider track proportions as new live bars arrive (without jumping historical view)
       if (!isDraggingSliderRef.current) {
@@ -515,7 +521,7 @@ export function CandlestickChart() {
     }
 
     paintOhlcDom(resampled[resampled.length - 1]);
-  }, [resampled, selectedSymbol, timeframeSec, setAutoScale, syncSliderDom]);
+  }, [resampled, selectedSymbol, timeframeSec, marketResetNonce, setAutoScale, syncSliderDom]);
 
   useEffect(() => {
     const cs = candleSeriesRef.current;
@@ -556,16 +562,20 @@ export function CandlestickChart() {
   useEffect(() => {
     const cs = candleSeriesRef.current;
     if (!cs) return;
-    if (entryPriceLineRef.current) {
-      cs.removePriceLine(entryPriceLineRef.current);
-      entryPriceLineRef.current = null;
+    for (const line of entryPriceLinesRef.current) {
+      try {
+        cs.removePriceLine(line);
+      } catch {
+        // ignore stale lines
+      }
     }
+    entryPriceLinesRef.current = [];
     if (!showEntryLine) return;
 
-    const holding = holdings?.find((h) => h.symbol === selectedSymbol);
-    if (holding) {
+    const matchingHoldings = holdings?.filter((h) => h.symbol === selectedSymbol) ?? [];
+    for (const holding of matchingHoldings) {
       const isLong = holding.position_type === "LONG";
-      entryPriceLineRef.current = cs.createPriceLine({
+      const line = cs.createPriceLine({
         price: holding.avg_entry_price,
         color: isLong ? "#12A88F" : "#D99A38",
         lineWidth: 1,
@@ -573,6 +583,7 @@ export function CandlestickChart() {
         axisLabelVisible: true,
         title: `${holding.position_type} ${holding.quantity} @ ₹${holding.avg_entry_price.toFixed(2)}`,
       });
+      entryPriceLinesRef.current.push(line);
     }
   }, [selectedSymbol, holdings, showEntryLine]);
 
@@ -774,7 +785,7 @@ export function CandlestickChart() {
   const oldestTimeText = resampled.length > 0 ? formatIstClock(resampled[0].time) : "—";
 
   return (
-    <div className="flex flex-col w-full h-full min-h-[320px] lg:min-h-0 bg-[var(--tv-bg)] select-none">
+    <div className="flex flex-col w-full h-full min-h-[240px] sm:min-h-[320px] lg:min-h-0 bg-[var(--tv-bg)] select-none">
       {/* Clean Dedicated Chart Header Bar */}
       <div className="min-h-9 px-3 lg:px-4 py-1 border-b border-[var(--tv-border)]/70 bg-[var(--tv-bg)] flex flex-wrap items-center justify-between gap-x-4 gap-y-1 shrink-0">
         <div className="flex items-center gap-2 text-xs min-w-0">

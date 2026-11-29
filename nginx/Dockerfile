@@ -15,6 +15,16 @@ ENV VITE_API_URL=$VITE_API_URL \
 RUN npm run build
 
 FROM nginx:alpine
-COPY --from=frontend_builder /frontend/dist /usr/share/nginx/html
-EXPOSE 80 443
+RUN apk add --no-cache openssl \
+    && mkdir -p /etc/nginx/ssl /etc/nginx/ssl-active /var/cache/nginx /var/log/nginx /var/www/certbot \
+    && chown -R nginx:nginx /etc/nginx/ssl-active /var/cache/nginx /var/log/nginx /usr/share/nginx/html /var/www/certbot \
+    && chmod 755 /etc/nginx/ssl-active
+
+COPY --from=frontend_builder --chown=nginx:nginx /frontend/dist /usr/share/nginx/html
+COPY --chown=nginx:nginx nginx/entrypoint.sh /usr/local/bin/genesis-nginx-entrypoint.sh
+RUN chmod +x /usr/local/bin/genesis-nginx-entrypoint.sh
+
+USER nginx
+EXPOSE 8080 8443
+ENTRYPOINT ["/usr/local/bin/genesis-nginx-entrypoint.sh"]
 

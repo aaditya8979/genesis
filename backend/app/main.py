@@ -4,26 +4,44 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
+import hmac
 import json
 import logging
+import re
 import time
 import uuid
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import ORJSONResponse
-from pydantic import BaseModel, EmailStr, Field
+import orjson
+from pydantic import BaseModel, EmailStr, Field, field_validator
 import random
-from sqlalchemy import desc, select, text
+from sqlalchemy import desc, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import create_access_token, decode_token, get_current_user, verify_admin
+from app.auth import (
+    admin_auth_limiter,
+    create_access_token,
+    decode_token,
+    generate_one_time_code,
+    get_client_key,
+    get_current_user,
+    hash_login_code,
+    student_code_limiter,
+    verify_admin,
+    verify_login_code,
+    verify_sync_or_admin,
+)
 from app.backup_manager import (
+    SnapshotConflictError,
+    SnapshotValidationError,
     apply_snapshot_restore,
     build_full_snapshot,
     execute_full_backup_cycle,
     get_backup_status,
+    invalidate_backup_cache,
     pull_latest_from_supabase,
     request_background_backup,
     snapshot_exporter_loop,
@@ -34,14 +52,60 @@ from app.db import AsyncSessionLocal, Base, engine, get_db
 from app.market_engine import market_engine
 from app.models import AdminAuditLog, Holding, MarketSettings, Stock, Transaction, User, Wallet
 from app.scenarios_config import SCENARIOS_MAP, STOCKS_CATALOG
-from app.trading import compute_user_portfolio, d2, execute_trade, run_short_squeeze_supervisor
+from app.trading import (
+    _user_locks,
+    bump_ledger_version,
+    compute_user_portfolio,
+    d2,
+    execute_trade,
+    run_short_squeeze_supervisor,
+)
 from app.ws_manager import dumps_json, ws_manager
 
 settings = get_settings()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("genesis.api")
 
+
+class _SensitiveQueryFilter(logging.Filter):
+    _SECRET_RE = re.compile(r"([?&](?:token|secret|login_code|code|api_key)=)[^&\s\"]+", re.IGNORECASE)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+            if self._SECRET_RE.search(msg):
+                record.msg = self._SECRET_RE.sub(r"\1[REDACTED]", msg)
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+_sensitive_filter = _SensitiveQueryFilter()
+logging.getLogger().addFilter(_sensitive_filter)
+logging.getLogger("uvicorn.access").addFilter(_sensitive_filter)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpx").addFilter(_sensitive_filter)
+
 START_TIME = time.time()
+
+_REG_NO_RE = re.compile(r"^[A-Za-z0-9_-]{3,50}$")
+
+
+def _clean_reg_no(v: str) -> str:
+    cleaned = (v or "").strip().upper()
+    if not _REG_NO_RE.match(cleaned):
+        raise ValueError("Registration number must be 3-50 alphanumeric characters (no spaces or blanks).")
+    return cleaned
+
+
+def _validate_rupee_amount(v: float, *, min_val: float = 1.0, max_val: float = 500000.0) -> float:
+    dec = Decimal(str(v))
+    if not dec.is_finite() or dec < Decimal(str(min_val)) or dec > Decimal(str(max_val)):
+        raise ValueError(f"Amount must be between ₹{min_val:.2f} and ₹{max_val:.2f}.")
+    if dec.quantize(Decimal("0.01")) != dec:
+        raise ValueError("Amount cannot have more than 2 decimal places.")
+    return float(dec)
 
 
 # ---------------------------------------------------------------------------
@@ -50,11 +114,25 @@ START_TIME = time.time()
 class StudentLoginRequest(BaseModel):
     email: EmailStr
     registration_no: str = Field(..., min_length=3, max_length=50)
+    login_code: str = Field(..., min_length=4, max_length=20)
     full_name: str | None = Field(default=None, max_length=150)
+
+    @field_validator("registration_no")
+    @classmethod
+    def check_reg_no(cls, v: str) -> str:
+        return _clean_reg_no(v)
+
+    @field_validator("login_code")
+    @classmethod
+    def check_login_code(cls, v: str) -> str:
+        cleaned = (v or "").strip().upper()
+        if len(cleaned) < 4:
+            raise ValueError("One-time access code is required.")
+        return cleaned
 
 
 class AdminLoginRequest(BaseModel):
-    secret_key: str
+    secret_key: str = Field(..., min_length=1, max_length=256)
 
 
 class TradeOrderRequest(BaseModel):
@@ -65,14 +143,29 @@ class TradeOrderRequest(BaseModel):
 
 
 class TopupRequest(BaseModel):
-    registration_no: str = Field(..., min_length=2, max_length=50)
-    amount: float = Field(..., gt=0, le=500000)
+    registration_no: str = Field(..., min_length=3, max_length=50)
+    amount: float = Field(..., ge=1.0, le=500000.0)
     note: str = Field(default="Admin manual wallet top-up", max_length=200)
+
+    @field_validator("registration_no")
+    @classmethod
+    def check_reg_no(cls, v: str) -> str:
+        return _clean_reg_no(v)
+
+    @field_validator("amount")
+    @classmethod
+    def check_amount(cls, v: float) -> float:
+        return _validate_rupee_amount(v, min_val=1.0, max_val=500000.0)
 
 
 class FreezeUserRequest(BaseModel):
-    registration_no: str
+    registration_no: str = Field(..., min_length=3, max_length=50)
     is_frozen: bool
+
+    @field_validator("registration_no")
+    @classmethod
+    def check_reg_no(cls, v: str) -> str:
+        return _clean_reg_no(v)
 
 
 class TriggerEraRequest(BaseModel):
@@ -112,15 +205,31 @@ class RealUserImportItem(BaseModel):
     registration_no: str = Field(..., min_length=3, max_length=50)
     full_name: str = Field(default="", max_length=150)
 
+    @field_validator("registration_no")
+    @classmethod
+    def check_reg_no(cls, v: str) -> str:
+        return _clean_reg_no(v)
+
 
 class BulkImportRealUsersRequest(BaseModel):
     participants: list[RealUserImportItem] = Field(..., min_length=1, max_length=1500)
-    starting_cash: float = Field(default=25000.0, gt=0, le=500000)
+    starting_cash: float = Field(default=25000.0, ge=1.0, le=500000.0)
+    issue_codes: bool = True
+
+    @field_validator("starting_cash")
+    @classmethod
+    def check_starting_cash(cls, v: float) -> float:
+        return _validate_rupee_amount(v, min_val=1.0, max_val=500000.0)
 
 
 class CohortUpdateRequest(BaseModel):
-    registration_no: str = Field(..., min_length=2, max_length=50)
+    registration_no: str = Field(..., min_length=3, max_length=50)
     cohort: str = Field(..., pattern="^(REAL|DUMMY)$")
+
+    @field_validator("registration_no")
+    @classmethod
+    def check_reg_no(cls, v: str) -> str:
+        return _clean_reg_no(v)
 
 
 # ---------------------------------------------------------------------------
@@ -139,19 +248,46 @@ DUMMY_ROSTER_NAMES = [
 
 
 async def ensure_schema_migrations(conn) -> None:
-    """Idempotently add new columns (cohort) on existing Postgres/SQLite databases."""
+    """Idempotently apply schema additions, per-user order-ID constraint, and P4 performance indexes."""
     dialect = conn.dialect.name
     if dialect == "sqlite":
-        cols_res = await conn.execute(text("PRAGMA table_info(users)"))
-        existing_cols = {row[1] for row in cols_res.fetchall()}
-        if "cohort" not in existing_cols:
+        u_cols = {row[1] for row in (await conn.execute(text("PRAGMA table_info(users)"))).fetchall()}
+        if "cohort" not in u_cols:
             await conn.execute(text("ALTER TABLE users ADD COLUMN cohort VARCHAR(20) NOT NULL DEFAULT 'REAL'"))
+        if "login_code_hash" not in u_cols:
+            await conn.execute(text("ALTER TABLE users ADD COLUMN login_code_hash VARCHAR(128)"))
+        if "login_code_issued_at" not in u_cols:
+            await conn.execute(text("ALTER TABLE users ADD COLUMN login_code_issued_at TIMESTAMP"))
+
+        h_cols = {row[1] for row in (await conn.execute(text("PRAGMA table_info(holdings)"))).fetchall()}
+        if "locked_collateral" not in h_cols:
+            await conn.execute(text("ALTER TABLE holdings ADD COLUMN locked_collateral NUMERIC(14, 2) NOT NULL DEFAULT 0.00"))
+
+        await conn.execute(text("DROP INDEX IF EXISTS ix_transactions_client_order_id"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_transactions_client_order_id ON transactions (client_order_id)"))
+        await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_tx_user_client_order_id ON transactions (user_id, client_order_id)"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_transactions_created_at ON transactions (created_at)"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tx_user_created_at ON transactions (user_id, created_at)"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_admin_audit_log_created_at ON admin_audit_log (created_at)"))
     else:
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS cohort VARCHAR(20) NOT NULL DEFAULT 'REAL'"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_users_cohort ON users (cohort)"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS login_code_hash VARCHAR(128)"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS login_code_issued_at TIMESTAMPTZ"))
+        await conn.execute(text("ALTER TABLE holdings ADD COLUMN IF NOT EXISTS locked_collateral NUMERIC(14, 2) NOT NULL DEFAULT 0.00"))
+
+        await conn.execute(text("ALTER TABLE transactions DROP CONSTRAINT IF EXISTS transactions_client_order_id_key"))
+        await conn.execute(text("DROP INDEX IF EXISTS ix_transactions_client_order_id"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_transactions_client_order_id ON transactions (client_order_id)"))
+        await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_tx_user_client_order_id ON transactions (user_id, client_order_id)"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_transactions_created_at ON transactions (created_at DESC)"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tx_user_created_at ON transactions (user_id, created_at DESC)"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_admin_audit_log_created_at ON admin_audit_log (created_at DESC)"))
 
 
 async def seed_initial_data() -> None:
+    invalidate_backup_cache()
+    _invalidate_overview_cache()
     async with AsyncSessionLocal() as db:
         existing_stocks_res = await db.execute(select(Stock))
         existing_stocks = {s.symbol: s for s in existing_stocks_res.scalars().all()}
@@ -191,10 +327,13 @@ async def seed_initial_data() -> None:
             market_engine.is_leaderboard_frozen = ms.is_leaderboard_frozen
             market_engine.ticks_enabled = ms.ticks_enabled
             market_engine.active_era_id = ms.active_era_id
+            if ms.active_era_id and ms.active_era_id != "BASE":
+                market_engine.triggered_era_ids.add(ms.active_era_id)
             market_engine.active_scenario_name = ms.active_scenario_name
             market_engine.active_headline = ms.active_headline
+        market_engine.mark_dirty()
 
-        # Reclassify synthetic stress/verification accounts cleanly into DUMMY cohort
+        # Reclassify synthetic bot/stress registration prefixes ONLY (Bug 10: never use email prefix rules!)
         all_users_res = await db.execute(select(User))
         existing_regs: set[str] = set()
         for existing_u in all_users_res.scalars().all():
@@ -203,8 +342,6 @@ async def seed_initial_data() -> None:
                 existing_u.registration_no.startswith("25STR")
                 or existing_u.registration_no.startswith("25DMY")
                 or existing_u.registration_no == "24BCE9001"
-                or existing_u.email.startswith("stress")
-                or existing_u.email.startswith("dummy")
             ):
                 existing_u.cohort = "DUMMY"
 
@@ -259,7 +396,23 @@ async def seed_initial_data() -> None:
         await db.commit()
 
 
-async def compute_admin_overview(db: AsyncSession) -> dict:
+_overview_cache_payload: dict | None = None
+_overview_cache_ts: float = 0.0
+_OVERVIEW_CACHE_TTL_SEC = 5.0
+
+
+def _invalidate_overview_cache() -> None:
+    global _overview_cache_payload, _overview_cache_ts
+    _overview_cache_payload = None
+    _overview_cache_ts = 0.0
+
+
+async def compute_admin_overview(db: AsyncSession, force: bool = False) -> dict:
+    global _overview_cache_payload, _overview_cache_ts
+    now = time.monotonic()
+    if not force and _overview_cache_payload is not None and (now - _overview_cache_ts) < _OVERVIEW_CACHE_TTL_SEC:
+        return _overview_cache_payload
+
     users_res = await db.execute(select(User).where(User.role == "PARTICIPANT"))
     users = users_res.scalars().all()
     wallets_res = await db.execute(select(Wallet))
@@ -331,6 +484,7 @@ async def compute_admin_overview(db: AsyncSession) -> dict:
             "full_name": u.full_name,
             "cohort": cohort,
             "is_frozen": u.is_frozen,
+            "has_active_code": bool(getattr(u, "login_code_hash", None)),
             "cash_balance": float(cash),
             "collateral_locked": float(collat),
             "holdings_value": float(long_val),
@@ -362,7 +516,7 @@ async def compute_admin_overview(db: AsyncSession) -> dict:
         for log in logs_res.scalars().all()
     ]
 
-    return {
+    result = {
         "active_sockets": ws_manager.active_count,
         "total_broadcasts": ws_manager.total_broadcasts,
         "evicted_slow_clients": ws_manager.evicted_slow_clients,
@@ -382,6 +536,7 @@ async def compute_admin_overview(db: AsyncSession) -> dict:
         "volatility_regime": market_engine.volatility_regime,
         "simulate_flow_enabled": market_engine.simulate_flow_enabled,
         "active_era_id": market_engine.active_era_id,
+        "triggered_era_ids": sorted(market_engine.triggered_era_ids),
         "active_scenario_name": market_engine.active_scenario_name,
         "active_headline": market_engine.active_headline,
         "event_feed": list(market_engine.event_feed),
@@ -395,28 +550,15 @@ async def compute_admin_overview(db: AsyncSession) -> dict:
             for e in sorted(SCENARIOS_MAP.values(), key=lambda x: x["order"])
         ],
     }
+    _overview_cache_payload = result
+    _overview_cache_ts = now
+    return result
 
 
 # ---------------------------------------------------------------------------
-# Background Tasks: Coalesced Broadcaster, Tick Loop & Warm-Standby Exporter
+# Background Tasks: 1Hz Delta Broadcaster, Tick Loop & Warm-Standby Exporter
 # ---------------------------------------------------------------------------
 _trade_dirty_event = asyncio.Event()
-
-
-async def coalesced_trade_broadcaster() -> None:
-    """Coalesce rapid order bursts (e.g. 400 trades in 1s) into at most 1 broadcast every 250ms."""
-    while True:
-        try:
-            await _trade_dirty_event.wait()
-            # Small batch window to coalesce simultaneous fills cleanly on t3.micro
-            await asyncio.sleep(0.25)
-            _trade_dirty_event.clear()
-            payload = market_engine.build_tick_payload("PRICE_TICK")
-            await ws_manager.broadcast_market(payload)
-        except asyncio.CancelledError:
-            break
-        except Exception as exc:
-            logger.exception("Error in coalesced_trade_broadcaster: %s", exc)
 
 
 async def run_autonomous_dummy_bot_trades(db: AsyncSession) -> None:
@@ -458,19 +600,24 @@ async def market_tick_loop() -> None:
         try:
             await asyncio.sleep(settings.TICK_INTERVAL_SECONDS)
             tick_count += 1
-            # Tick market dynamics on every 1s cycle for lively, realistic Upstox/Zerodha candle action
+            _trade_dirty_event.clear()
+
+            # P3 fix: At most 1 market update per second, sending changed fields only
             market_engine.step_jitter_if_enabled()
+            if ws_manager.market_sockets:
+                payload = market_engine.build_delta_tick_payload("PRICE_TICK")
+                await ws_manager.broadcast_market(payload)
+            else:
+                market_engine.seq += 1
+                market_engine.mark_dirty()
 
-            payload = market_engine.build_tick_payload("PRICE_TICK")
-            await ws_manager.broadcast_market(payload)
-
-            if tick_count % 3 == 0:
+            if tick_count % 6 == 0:
                 async with AsyncSessionLocal() as db:
-                    if tick_count % 6 == 0:
-                        await run_autonomous_dummy_bot_trades(db)
+                    await run_autonomous_dummy_bot_trades(db)
                     await run_short_squeeze_supervisor(db)
-                    if ws_manager.admin_sockets:
-                        overview = await compute_admin_overview(db)
+                    # P6 fix: Recalculate admin telemetry every 12s (within 10-15s budget)
+                    if tick_count % 12 == 0 and ws_manager.admin_sockets:
+                        overview = await compute_admin_overview(db, force=True)
                         await ws_manager.broadcast_admin({"event": "ADMIN_TELEMETRY", "data": overview})
         except asyncio.CancelledError:
             break
@@ -489,16 +636,14 @@ async def lifespan(app: FastAPI):
         logger.info("Startup auto-recovery applied: %s", recovered)
 
     tick_task = asyncio.create_task(market_tick_loop())
-    broadcaster_task = asyncio.create_task(coalesced_trade_broadcaster())
     snap_task = asyncio.create_task(snapshot_exporter_loop())
     logger.info("GENESIS 2026 Exchange Engine online (30 equities, 10 eras, 150 active bots)")
     try:
         yield
     finally:
         tick_task.cancel()
-        broadcaster_task.cancel()
         snap_task.cancel()
-        await asyncio.gather(tick_task, broadcaster_task, snap_task, return_exceptions=True)
+        await asyncio.gather(tick_task, snap_task, return_exceptions=True)
 
 
 app = FastAPI(
@@ -508,13 +653,22 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-origins = [o.strip() for o in settings.CORS_ORIGINS.split(",")] if settings.CORS_ORIGINS != "*" else ["*"]
+raw_cors = (settings.CORS_ORIGINS or "").strip()
+if raw_cors == "*":
+    if settings.ENVIRONMENT == "test":
+        origins = ["*"]
+    else:
+        logger.warning("Ignoring wildcard CORS_ORIGINS='*' outside test environment; restricting to same-origin.")
+        origins = []
+else:
+    origins = [o.strip().rstrip("/") for o in raw_cors.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=bool(origins and origins != ["*"]),
+    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Admin-Secret", "X-Sync-Secret"],
 )
 
 
@@ -533,96 +687,95 @@ async def health_check():
 
 
 # ---------------------------------------------------------------------------
-# Simplified Student & Admin Authentication (Email + Registration No only)
+# Pre-Registered Student Login (with Single-Use Code) & Rate-Limited Admin Auth
 # ---------------------------------------------------------------------------
 @app.post("/api/v1/auth/login")
 async def student_login(body: StudentLoginRequest, db: AsyncSession = Depends(get_db)):
     email = body.email.strip().lower()
-    reg_no = body.registration_no.strip().upper()
-    name_val = (body.full_name or reg_no).strip()
+    reg_no = body.registration_no
+    rate_key = f"login:{reg_no}"
+    student_code_limiter.check_or_raise(rate_key)
 
     res_reg = await db.execute(select(User).where(User.registration_no == reg_no))
     user = res_reg.scalar_one_or_none()
 
-    if user is not None:
-        if user.email.lower() != email:
+    if user is None:
+        student_code_limiter.record_failure(rate_key)
+        raise HTTPException(
+            status_code=403,
+            detail="Not on the pre-registered participant list. Ask the organizer desk to register your account.",
+        )
+    if user.cohort != "REAL" or user.role != "PARTICIPANT":
+        student_code_limiter.record_failure(rate_key)
+        raise HTTPException(
+            status_code=403,
+            detail="Bot or administrative accounts cannot sign in via student floor login.",
+        )
+    if user.email.lower() != email:
+        student_code_limiter.record_failure(rate_key)
+        raise HTTPException(
+            status_code=401,
+            detail="Email does not match the pre-registered account for this Registration Number.",
+        )
+
+    is_sqlite = db.bind.dialect.name == "sqlite" if db.bind else False
+    async with _user_locks[user.id]:
+        u_stmt = select(User).where(User.id == user.id)
+        if not is_sqlite:
+            u_stmt = u_stmt.with_for_update()
+        locked_user = (await db.execute(u_stmt)).scalar_one_or_none()
+        if locked_user is None or not verify_login_code(body.login_code, locked_user.login_code_hash):
+            student_code_limiter.record_failure(rate_key)
             raise HTTPException(
-                status_code=409,
-                detail="This Registration Number is already registered to a different email address.",
-            )
-    else:
-        res_email = await db.execute(select(User).where(User.email == email))
-        existing_email_user = res_email.scalar_one_or_none()
-        if existing_email_user is not None:
-            raise HTTPException(
-                status_code=409,
-                detail="This Email is already linked to a different Registration Number.",
+                status_code=401,
+                detail="Invalid, missing, or already-used one-time access code. Request a code at the check-in desk.",
             )
 
-        try:
-            user = User(
-                email=email,
-                registration_no=reg_no,
-                full_name=name_val,
-                role="PARTICIPANT",
-                cohort="REAL",
-                status="APPROVED",
-                is_frozen=False,
-            )
-            db.add(user)
-            await db.flush()
+        # Consume the one-time access code atomically before issuing JWT
+        locked_user.login_code_hash = None
+        locked_user.login_code_issued_at = None
+        if body.full_name and body.full_name.strip() and not locked_user.full_name:
+            locked_user.full_name = body.full_name.strip()
+
+        w_check = await db.execute(select(Wallet.id).where(Wallet.user_id == locked_user.id))
+        if w_check.scalar_one_or_none() is None:
             db.add(Wallet(
-                user_id=user.id,
+                user_id=locked_user.id,
                 cash_balance=d2(settings.STARTING_CASH),
                 collateral_locked=Decimal("0.00"),
                 total_credited=d2(settings.STARTING_CASH),
                 topup_count=0,
             ))
-            await db.commit()
-            await db.refresh(user)
-        except IntegrityError:
-            await db.rollback()
-            res_retry = await db.execute(select(User).where(User.registration_no == reg_no))
-            user = res_retry.scalar_one_or_none()
-            if user is None or user.email.lower() != email:
-                raise HTTPException(
-                    status_code=409,
-                    detail="This Email or Registration Number is already registered to another account.",
-                )
 
-    # Heal missing wallet row if user was imported/created externally
-    w_check = await db.execute(select(Wallet.id).where(Wallet.user_id == user.id))
-    if w_check.scalar_one_or_none() is None:
-        db.add(Wallet(
-            user_id=user.id,
-            cash_balance=d2(settings.STARTING_CASH),
-            collateral_locked=Decimal("0.00"),
-            total_credited=d2(settings.STARTING_CASH),
-            topup_count=0,
-        ))
         await db.commit()
+        student_code_limiter.clear(rate_key)
+        bump_ledger_version()
 
-    token = create_access_token(user.id, user.email, user.registration_no, user.role)
-    portfolio = await compute_user_portfolio(db, user.id)
+    token = create_access_token(locked_user.id, locked_user.email, locked_user.registration_no, "PARTICIPANT")
+    portfolio = await compute_user_portfolio(db, locked_user.id)
     return {
         "access_token": token,
         "token_type": "bearer",
         "user": {
-            "id": user.id,
-            "email": user.email,
-            "registration_no": user.registration_no,
-            "full_name": user.full_name,
-            "role": user.role,
-            "is_frozen": user.is_frozen,
+            "id": locked_user.id,
+            "email": locked_user.email,
+            "registration_no": locked_user.registration_no,
+            "full_name": locked_user.full_name,
+            "role": "PARTICIPANT",
+            "is_frozen": locked_user.is_frozen,
         },
         "portfolio": portfolio,
     }
 
 
 @app.post("/api/v1/auth/admin-login")
-async def admin_login(body: AdminLoginRequest):
-    if body.secret_key != settings.ADMIN_SECRET_KEY:
+async def admin_login(body: AdminLoginRequest, request: Request):
+    client_key = get_client_key(request)
+    admin_auth_limiter.check_or_raise(client_key)
+    if not hmac.compare_digest(body.secret_key, settings.ADMIN_SECRET_KEY):
+        admin_auth_limiter.record_failure(client_key)
         raise HTTPException(status_code=403, detail="Invalid Admin Secret Key")
+    admin_auth_limiter.clear(client_key)
     token = create_access_token("admin-root", "admin@genesis2026.in", "ADMIN", "ADMIN")
     return {"access_token": token, "token_type": "bearer", "role": "ADMIN"}
 
@@ -653,7 +806,7 @@ async def bootstrap_terminal(user: User = Depends(get_current_user), db: AsyncSe
         for t in tx_res.scalars().all()
     ]
 
-    return {
+    meta_bytes = orjson.dumps({
         "server_time_ms": int(time.time() * 1000),
         "seq": market_engine.seq,
         "is_market_open": market_engine.is_market_open,
@@ -675,17 +828,20 @@ async def bootstrap_terminal(user: User = Depends(get_current_user), db: AsyncSe
         },
         "portfolio": portfolio,
         "transactions": tx_list,
-        "stocks": market_engine.get_bootstrap_catalog(),
-    }
+    })
+    catalog_bytes = market_engine.get_bootstrap_catalog_json()
+    combined = meta_bytes[:-1] + b',"stocks":' + catalog_bytes + b"}"
+    return Response(content=combined, media_type="application/json")
 
 
 @app.get("/api/v1/market/ticks")
 async def poll_market_ticks(since_seq: int = Query(default=0)):
-    """HTTP Port 443 fallback when campus firewall blocks WSS upgrades."""
-    if market_engine.tick_history and since_seq < market_engine.seq:
-        latest = market_engine.tick_history[-1]
-        return latest
-    return market_engine.build_tick_payload("PRICE_TICK")
+    """Cached HTTP Port 443 fallback when campus firewall blocks WSS upgrades."""
+    return Response(
+        content=market_engine.get_poll_ticks_json(since_seq),
+        media_type="application/json",
+        headers={"Cache-Control": "public, max-age=1"},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -705,14 +861,15 @@ async def place_order(
         quantity=body.quantity,
         client_order_id=body.client_order_id,
     )
-    # Signal coalesced broadcaster instead of spawning N broadcasts for N simultaneous orders
     _trade_dirty_event.set()
     return result
 
 
 @app.get("/api/v1/portfolio/me")
 async def my_portfolio(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    return await compute_user_portfolio(db, user.id)
+    portfolio = await compute_user_portfolio(db, user.id)
+    portfolio["is_frozen"] = user.is_frozen
+    return portfolio
 
 
 # ---------------------------------------------------------------------------
@@ -743,31 +900,67 @@ async def admin_import_real_users(
     _admin=Depends(verify_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Pre-register or upsert Real Participants directly into the isolated REAL cohort."""
-    created = 0
-    updated = 0
-    starting = d2(body.starting_cash)
+    """Pre-register or upsert Real Participants and issue single-use access codes."""
+    seen_regs: dict[str, str] = {}
+    seen_emails: dict[str, str] = {}
+    normalized_items: list[tuple[str, str, str]] = []
 
     for item in body.participants:
         email = item.email.strip().lower()
-        reg_no = item.registration_no.strip().upper()
+        reg_no = item.registration_no
         name_val = (item.full_name or reg_no).strip()
+        if reg_no in seen_regs and seen_regs[reg_no] != email:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Duplicate registration {reg_no} in import with conflicting emails ({seen_regs[reg_no]} vs {email}).",
+            )
+        if email in seen_emails and seen_emails[email] != reg_no:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Duplicate email {email} in import assigned to multiple registrations ({seen_emails[email]} vs {reg_no}).",
+            )
+        if reg_no not in seen_regs:
+            seen_regs[reg_no] = email
+            seen_emails[email] = reg_no
+            normalized_items.append((reg_no, email, name_val))
 
-        res_reg = await db.execute(select(User).where(User.registration_no == reg_no))
-        user = res_reg.scalar_one_or_none()
-        if user is None:
-            res_email = await db.execute(select(User).where(User.email == email))
-            user = res_email.scalar_one_or_none()
+    created = 0
+    updated = 0
+    issued_codes: list[dict[str, str]] = []
+    starting = d2(body.starting_cash)
 
+    for reg_no, email, name_val in normalized_items:
+        u_reg = (await db.execute(select(User).where(User.registration_no == reg_no))).scalar_one_or_none()
+        u_email = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
+
+        if u_reg is not None and u_email is not None and u_reg.id != u_email.id:
+            await db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=f"Conflict: {reg_no} and {email} are already registered to different accounts.",
+            )
+
+        user = u_reg or u_email
         if user is not None:
             user.email = email
             user.registration_no = reg_no
-            if item.full_name:
+            if name_val and name_val != reg_no:
                 user.full_name = name_val
             user.cohort = "REAL"
             user.status = "APPROVED"
+            if body.issue_codes and not user.login_code_hash:
+                raw_code = generate_one_time_code()
+                user.login_code_hash = hash_login_code(raw_code)
+                user.login_code_issued_at = datetime.now(timezone.utc)
+                issued_codes.append({
+                    "registration_no": reg_no,
+                    "email": email,
+                    "full_name": user.full_name,
+                    "login_code": raw_code,
+                })
             updated += 1
         else:
+            raw_code = generate_one_time_code() if body.issue_codes else None
             user = User(
                 email=email,
                 registration_no=reg_no,
@@ -776,6 +969,8 @@ async def admin_import_real_users(
                 cohort="REAL",
                 status="APPROVED",
                 is_frozen=False,
+                login_code_hash=hash_login_code(raw_code) if raw_code else None,
+                login_code_issued_at=datetime.now(timezone.utc) if raw_code else None,
             )
             db.add(user)
             await db.flush()
@@ -786,14 +981,62 @@ async def admin_import_real_users(
                 total_credited=starting,
                 topup_count=0,
             ))
+            if raw_code:
+                issued_codes.append({
+                    "registration_no": reg_no,
+                    "email": email,
+                    "full_name": name_val,
+                    "login_code": raw_code,
+                })
             created += 1
 
     db.add(AdminAuditLog(
         action_type="IMPORT_REAL_USERS",
-        details=f"Imported/updated REAL cohort (created={created}, updated={updated})",
+        details=f"Imported/updated REAL cohort (created={created}, updated={updated}, codes={len(issued_codes)})",
     ))
     await db.commit()
-    return {"status": "IMPORTED", "created": created, "updated": updated}
+    invalidate_backup_cache()
+    bump_ledger_version()
+    _invalidate_overview_cache()
+    return {
+        "status": "IMPORTED",
+        "created": created,
+        "updated": updated,
+        "issued_codes": issued_codes,
+    }
+
+
+@app.post("/api/v1/admin/user/{reg_no}/issue-code")
+async def admin_issue_login_code(reg_no: str, _admin=Depends(verify_admin), db: AsyncSession = Depends(get_db)):
+    try:
+        clean_reg = _clean_reg_no(reg_no)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    user = (await db.execute(select(User).where(User.registration_no == clean_reg))).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"Student {clean_reg} not found")
+    if user.cohort != "REAL" or user.role != "PARTICIPANT":
+        raise HTTPException(status_code=400, detail="One-time codes can only be issued for REAL participants")
+
+    raw_code = generate_one_time_code()
+    user.login_code_hash = hash_login_code(raw_code)
+    user.login_code_issued_at = datetime.now(timezone.utc)
+    db.add(AdminAuditLog(
+        action_type="ISSUE_LOGIN_CODE",
+        target_user_id=user.id,
+        details=f"Issued fresh one-time login code for {clean_reg}",
+    ))
+    await db.commit()
+    student_code_limiter.clear(f"login:{clean_reg}")
+    bump_ledger_version()
+    _invalidate_overview_cache()
+    return {
+        "registration_no": clean_reg,
+        "email": user.email,
+        "full_name": user.full_name,
+        "login_code": raw_code,
+    }
 
 
 @app.patch("/api/v1/admin/user/cohort")
@@ -802,7 +1045,7 @@ async def admin_set_user_cohort(
     _admin=Depends(verify_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    clean_reg = body.registration_no.strip().upper()
+    clean_reg = body.registration_no
     res = await db.execute(select(User).where(User.registration_no == clean_reg))
     user = res.scalar_one_or_none()
     if user is None:
@@ -814,12 +1057,17 @@ async def admin_set_user_cohort(
         details=f"Moved {clean_reg} to cohort={body.cohort}",
     ))
     await db.commit()
+    bump_ledger_version()
+    _invalidate_overview_cache()
     return {"registration_no": clean_reg, "cohort": user.cohort}
 
 
 @app.get("/api/v1/admin/user/{reg_no}")
 async def admin_user_lookup(reg_no: str, _admin=Depends(verify_admin), db: AsyncSession = Depends(get_db)):
-    clean_reg = reg_no.strip().upper()
+    try:
+        clean_reg = _clean_reg_no(reg_no)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     res = await db.execute(select(User).where(User.registration_no == clean_reg))
     user = res.scalar_one_or_none()
     if user is None:
@@ -837,6 +1085,7 @@ async def admin_user_lookup(reg_no: str, _admin=Depends(verify_admin), db: Async
             "full_name": user.full_name,
             "cohort": getattr(user, "cohort", "REAL"),
             "is_frozen": user.is_frozen,
+            "has_active_code": bool(getattr(user, "login_code_hash", None)),
         },
         "portfolio": portfolio,
         "transactions": [
@@ -857,27 +1106,38 @@ async def admin_user_lookup(reg_no: str, _admin=Depends(verify_admin), db: Async
 
 @app.post("/api/v1/admin/topup")
 async def admin_topup(body: TopupRequest, _admin=Depends(verify_admin), db: AsyncSession = Depends(get_db)):
-    clean_reg = body.registration_no.strip().upper()
+    clean_reg = body.registration_no
     res = await db.execute(select(User).where(User.registration_no == clean_reg))
     user = res.scalar_one_or_none()
     if user is None:
         raise HTTPException(status_code=404, detail=f"Student {clean_reg} not registered yet")
 
-    wallet_res = await db.execute(select(Wallet).where(Wallet.user_id == user.id))
-    wallet = wallet_res.scalar_one()
     amt = d2(body.amount)
-    wallet.cash_balance = d2(wallet.cash_balance + amt)
-    wallet.total_credited = d2(wallet.total_credited + amt)
-    wallet.topup_count += 1
+    is_sqlite = db.bind.dialect.name == "sqlite" if db.bind else False
+    # Bug 6 fix: Serialize topups & trades with per-user asyncio lock + row FOR UPDATE lock
+    async with _user_locks[user.id]:
+        w_stmt = select(Wallet).where(Wallet.user_id == user.id)
+        if not is_sqlite:
+            w_stmt = w_stmt.with_for_update()
+        wallet = (await db.execute(w_stmt)).scalar_one_or_none()
+        if wallet is None:
+            raise HTTPException(status_code=404, detail="Wallet not initialized")
 
-    db.add(AdminAuditLog(
-        action_type="CASH_TOPUP",
-        target_user_id=user.id,
-        details=f"Credited +₹{amt} to {clean_reg} ({body.note})",
-    ))
-    await db.commit()
+        wallet.cash_balance = d2(wallet.cash_balance + amt)
+        wallet.total_credited = d2(wallet.total_credited + amt)
+        wallet.topup_count += 1
+        new_cash = float(wallet.cash_balance)
 
-    portfolio = await compute_user_portfolio(db, user.id)
+        db.add(AdminAuditLog(
+            action_type="CASH_TOPUP",
+            target_user_id=user.id,
+            details=f"Credited +₹{amt} to {clean_reg} ({body.note})",
+        ))
+        await db.commit()
+        bump_ledger_version()
+        _invalidate_overview_cache()
+        portfolio = await compute_user_portfolio(db, user.id)
+
     delivered = await ws_manager.send_to_user(user.id, {
         "event": "CASH_TOPUP",
         "amount": float(amt),
@@ -889,14 +1149,14 @@ async def admin_topup(body: TopupRequest, _admin=Depends(verify_admin), db: Asyn
         "status": "TOPUP_SUCCESS",
         "registration_no": clean_reg,
         "credited_amount": float(amt),
-        "new_cash_balance": float(wallet.cash_balance),
+        "new_cash_balance": new_cash,
         "ws_delivered_tabs": delivered,
     }
 
 
 @app.post("/api/v1/admin/user/freeze")
 async def admin_freeze_user(body: FreezeUserRequest, _admin=Depends(verify_admin), db: AsyncSession = Depends(get_db)):
-    clean_reg = body.registration_no.strip().upper()
+    clean_reg = body.registration_no
     res = await db.execute(select(User).where(User.registration_no == clean_reg))
     user = res.scalar_one_or_none()
     if user is None:
@@ -910,6 +1170,8 @@ async def admin_freeze_user(body: FreezeUserRequest, _admin=Depends(verify_admin
         details=f"Set account {clean_reg} -> {state_label}",
     ))
     await db.commit()
+    bump_ledger_version()
+    _invalidate_overview_cache()
 
     await ws_manager.send_to_user(user.id, {
         "event": "ACCOUNT_STATUS",
@@ -924,9 +1186,10 @@ async def admin_trigger_era(body: TriggerEraRequest, _admin=Depends(verify_admin
     try:
         era = market_engine.trigger_era(body.era_id)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        msg = str(exc)
+        status_code = 409 if "already been triggered" in msg else 400
+        raise HTTPException(status_code=status_code, detail=msg) from exc
 
-    # Persist era stocks & market settings atomically
     stocks_res = await db.execute(select(Stock))
     for srow in stocks_res.scalars().all():
         if srow.symbol in market_engine.stocks:
@@ -943,6 +1206,7 @@ async def admin_trigger_era(body: TriggerEraRequest, _admin=Depends(verify_admin
 
     db.add(AdminAuditLog(action_type="ERA_TRIGGER", details=f"Triggered {era['name']}"))
     await db.commit()
+    _invalidate_overview_cache()
 
     liquidations = await run_short_squeeze_supervisor(db)
     payload = market_engine.build_tick_payload("ERA_SHOCK")
@@ -968,6 +1232,7 @@ async def admin_inject_whale(body: WhaleOrderRequest, _admin=Depends(verify_admi
         details=f"{body.side} {body.quantity} {body.symbol} (₹{res['before']} -> ₹{res['after']})",
     ))
     await db.commit()
+    _invalidate_overview_cache()
     await ws_manager.broadcast_market(market_engine.build_tick_payload("WHALE_ALERT"))
     return res
 
@@ -978,21 +1243,25 @@ async def admin_price_override(body: PriceOverrideRequest, _admin=Depends(verify
     if sym not in market_engine.stocks:
         raise HTTPException(status_code=404, detail="Stock not found")
     new_p = market_engine.stocks[sym].force_price(body.target_price)
+    market_engine.mark_dirty()
     db.add(AdminAuditLog(action_type="PRICE_OVERRIDE", details=f"Forced {sym} to ₹{new_p}"))
     await db.commit()
-    await ws_manager.broadcast_market(market_engine.build_tick_payload("PRICE_TICK"))
+    _invalidate_overview_cache()
+    await ws_manager.broadcast_market(market_engine.build_delta_tick_payload("PRICE_TICK"))
     return {"symbol": sym, "price": new_p}
 
 
 @app.patch("/api/v1/admin/market/pause")
 async def admin_market_pause(body: MarketPauseRequest, _admin=Depends(verify_admin), db: AsyncSession = Depends(get_db)):
     market_engine.is_market_open = body.is_market_open
+    market_engine.mark_dirty()
     ms_res = await db.execute(select(MarketSettings).where(MarketSettings.id == 1))
     ms = ms_res.scalar_one_or_none()
     if ms:
         ms.is_market_open = body.is_market_open
     db.add(AdminAuditLog(action_type="MARKET_STATUS", details=f"Market open={body.is_market_open}"))
     await db.commit()
+    _invalidate_overview_cache()
     await ws_manager.broadcast_market(market_engine.build_tick_payload("MARKET_STATUS"))
     return {"is_market_open": market_engine.is_market_open}
 
@@ -1000,12 +1269,14 @@ async def admin_market_pause(body: MarketPauseRequest, _admin=Depends(verify_adm
 @app.patch("/api/v1/admin/ticks/toggle")
 async def admin_toggle_ticks(body: ToggleTicksRequest, _admin=Depends(verify_admin), db: AsyncSession = Depends(get_db)):
     market_engine.ticks_enabled = body.ticks_enabled
+    market_engine.mark_dirty()
     ms_res = await db.execute(select(MarketSettings).where(MarketSettings.id == 1))
     ms = ms_res.scalar_one_or_none()
     if ms:
         ms.ticks_enabled = body.ticks_enabled
     await db.commit()
-    await ws_manager.broadcast_market(market_engine.build_tick_payload("PRICE_TICK"))
+    _invalidate_overview_cache()
+    await ws_manager.broadcast_market(market_engine.build_delta_tick_payload("PRICE_TICK"))
     return {"ticks_enabled": market_engine.ticks_enabled}
 
 
@@ -1018,6 +1289,7 @@ async def admin_broadcast_headline(body: BroadcastHeadlineRequest, _admin=Depend
         ms.active_headline = body.headline
     db.add(AdminAuditLog(action_type="GLOBAL_ALERT", details=body.headline))
     await db.commit()
+    _invalidate_overview_cache()
     await ws_manager.broadcast_market(market_engine.build_tick_payload("GLOBAL_ALERT"))
     return {"active_headline": body.headline}
 
@@ -1033,7 +1305,6 @@ async def admin_reset_market_prices(_admin=Depends(verify_admin), db: AsyncSessi
             srow.current_price = d2(st.current_price)
             srow.anchor_price = d2(st.anchor_price)
 
-    # Normalize inflated DUMMY simulation wallets back to ₹25k if runaway test trades bloated them (REAL students untouched!)
     dummy_ids_res = await db.execute(select(User.id).where(User.cohort == "DUMMY"))
     dummy_ids = {r[0] for r in dummy_ids_res.fetchall()}
     if dummy_ids:
@@ -1052,7 +1323,9 @@ async def admin_reset_market_prices(_admin=Depends(verify_admin), db: AsyncSessi
 
     db.add(AdminAuditLog(action_type="MARKET_RESET_BASE", details="Reset 30 stocks to Round 0 Base levels"))
     await db.commit()
-    await ws_manager.broadcast_market(market_engine.build_tick_payload("SNAPSHOT"))
+    bump_ledger_version()
+    _invalidate_overview_cache()
+    await ws_manager.broadcast_market(market_engine.build_reset_payload())
     request_background_backup(checkpoint=True)
     return {"status": "RESET_COMPLETE", "stocks_reset": len(market_engine.stocks)}
 
@@ -1065,7 +1338,8 @@ async def admin_set_volatility(body: VolatilityRegimeRequest, _admin=Depends(ver
         details=f"Set market regime={body.regime}, simulate_flow={body.simulate_flow}",
     ))
     await db.commit()
-    await ws_manager.broadcast_market(market_engine.build_tick_payload("PRICE_TICK"))
+    _invalidate_overview_cache()
+    await ws_manager.broadcast_market(market_engine.build_delta_tick_payload("PRICE_TICK"))
     return {"volatility_regime": body.regime, "simulate_flow": body.simulate_flow}
 
 
@@ -1074,93 +1348,150 @@ async def admin_set_volatility(body: VolatilityRegimeRequest, _admin=Depends(ver
 # ---------------------------------------------------------------------------
 @app.get("/api/v1/system/snapshot")
 async def system_snapshot(
-    x_sync_secret: str | None = Header(default=None, alias="X-Sync-Secret"),
-    x_admin_secret: str | None = Header(default=None, alias="X-Admin-Secret"),
+    _auth=Depends(verify_sync_or_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    valid_sync = x_sync_secret == settings.STANDBY_SYNC_SECRET
-    valid_admin = x_admin_secret == settings.ADMIN_SECRET_KEY
-    if not (valid_sync or valid_admin):
-        raise HTTPException(status_code=403, detail="Unauthorized snapshot access")
-    return await build_full_snapshot(db)
+    return await build_full_snapshot(db, incremental_tx=False)
 
 
 @app.post("/api/v1/system/restore")
 async def system_restore(
     snapshot: dict,
-    x_sync_secret: str | None = Header(default=None, alias="X-Sync-Secret"),
-    x_admin_secret: str | None = Header(default=None, alias="X-Admin-Secret"),
+    confirm: bool = Query(default=False),
+    force: bool = Query(default=False),
+    _auth=Depends(verify_sync_or_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    valid_sync = x_sync_secret == settings.STANDBY_SYNC_SECRET
-    valid_admin = x_admin_secret == settings.ADMIN_SECRET_KEY
-    if not (valid_sync or valid_admin):
-        raise HTTPException(status_code=403, detail="Unauthorized restore access")
-    res = await apply_snapshot_restore(db, snapshot)
-    await ws_manager.broadcast_market(market_engine.build_tick_payload("SNAPSHOT"))
+    try:
+        from app.backup_manager import validate_snapshot_payload
+        validate_snapshot_payload(snapshot)
+    except SnapshotValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    real_count = (await db.execute(select(func.count()).select_from(User).where(User.cohort == "REAL"))).scalar_one()
+    tx_count = (await db.execute(select(func.count()).select_from(Transaction))).scalar_one()
+    if (real_count > 0 or tx_count > 0) and not confirm:
+        raise HTTPException(
+            status_code=409,
+            detail="Confirmation required before restoring over live accounts. A pre-restore backup will be saved first.",
+        )
+
+    try:
+        res = await apply_snapshot_restore(
+            db,
+            snapshot,
+            allow_downgrade=force,
+            backup_first=True,
+        )
+    except SnapshotValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except SnapshotConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    _invalidate_overview_cache()
+    await ws_manager.broadcast_market(market_engine.build_reset_payload())
     return res
 
 
 @app.get("/api/v1/system/backup/status")
-async def system_backup_status(
-    x_sync_secret: str | None = Header(default=None, alias="X-Sync-Secret"),
-    x_admin_secret: str | None = Header(default=None, alias="X-Admin-Secret"),
-):
-    valid_sync = x_sync_secret == settings.STANDBY_SYNC_SECRET
-    valid_admin = x_admin_secret == settings.ADMIN_SECRET_KEY
-    if not (valid_sync or valid_admin):
-        raise HTTPException(status_code=403, detail="Unauthorized backup status access")
+async def system_backup_status(_auth=Depends(verify_sync_or_admin)):
     return get_backup_status()
 
 
 @app.post("/api/v1/system/backup/now")
 async def system_backup_now(_admin=Depends(verify_admin)):
-    result = await execute_full_backup_cycle(save_checkpoint=True)
+    result = await execute_full_backup_cycle(save_checkpoint=True, force=True)
+    _invalidate_overview_cache()
     return {"backup": result, "status": get_backup_status()}
 
 
 @app.post("/api/v1/system/backup/restore-supabase")
-async def system_restore_from_supabase(_admin=Depends(verify_admin), db: AsyncSession = Depends(get_db)):
+async def system_restore_from_supabase(
+    confirm: bool = Query(default=False),
+    force: bool = Query(default=False),
+    _admin=Depends(verify_admin),
+    db: AsyncSession = Depends(get_db),
+):
     snap = await pull_latest_from_supabase()
     if not snap:
         raise HTTPException(
             status_code=404,
             detail="No snapshot found in Supabase Vault (check SUPABASE_DB_URL / SUPABASE_URL & SUPABASE_SERVICE_KEY).",
         )
-    res = await apply_snapshot_restore(db, snap)
-    await ws_manager.broadcast_market(market_engine.build_tick_payload("SNAPSHOT"))
+    real_count = (await db.execute(select(func.count()).select_from(User).where(User.cohort == "REAL"))).scalar_one()
+    tx_count = (await db.execute(select(func.count()).select_from(Transaction))).scalar_one()
+    if (real_count > 0 or tx_count > 0) and not confirm:
+        raise HTTPException(
+            status_code=409,
+            detail="Confirmation required before restoring from Supabase Vault over live accounts.",
+        )
+
+    try:
+        res = await apply_snapshot_restore(db, snap, allow_downgrade=force, backup_first=True)
+    except SnapshotValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except SnapshotConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    _invalidate_overview_cache()
+    await ws_manager.broadcast_market(market_engine.build_reset_payload())
     return {"source": "SUPABASE_VAULT", **res}
 
 
 # ---------------------------------------------------------------------------
-# WebSockets (/ws/market & /ws/admin)
+# WebSockets (/ws/market & /ws/admin — Frame-based auth, zero keys in URLs)
 # ---------------------------------------------------------------------------
 @app.websocket("/ws/market")
-async def market_websocket(websocket: WebSocket, token: str | None = Query(default=None)):
-    user_id: str | None = None
-    if token:
-        try:
-            payload = decode_token(token)
-            user_id = payload.get("sub")
-        except HTTPException:
-            user_id = None
+async def market_websocket(websocket: WebSocket):
+    if "token" in websocket.query_params or "secret" in websocket.query_params:
+        await websocket.close(code=1008, reason="Tokens must be sent in WebSocket auth frame, not URL query")
+        return
 
-    await ws_manager.connect_market(websocket, user_id=user_id)
+    await ws_manager.connect_market(websocket, user_id=None)
     try:
-        # Send immediate snapshot upon handshake so chart hydrates on zero wait
-        initial = market_engine.build_tick_payload("SNAPSHOT")
-        await websocket.send_text(dumps_json(initial))
+        await websocket.send_text(market_engine.get_snapshot_json())
 
         while True:
             raw = await websocket.receive_text()
             try:
                 msg = json.loads(raw)
                 mtype = msg.get("type")
-                if mtype == "ping":
+                if mtype == "auth":
+                    token = msg.get("token")
+                    if not isinstance(token, str) or not token:
+                        await websocket.send_text(dumps_json({"event": "AUTH_EXPIRED", "detail": "Missing token"}))
+                        await websocket.close(code=4401, reason="Unauthorized")
+                        break
+                    try:
+                        payload = decode_token(token)
+                        uid = payload.get("sub")
+                        exp_val = payload.get("exp")
+                        exp_ts = float(exp_val) if exp_val is not None else None
+                        if not uid:
+                            raise HTTPException(status_code=401, detail="Invalid token")
+                        ws_manager.bind_market_user(websocket, uid, exp_ts=exp_ts)
+                        await websocket.send_text(dumps_json({"event": "AUTH_OK"}))
+                    except HTTPException:
+                        await websocket.send_text(dumps_json({
+                            "event": "AUTH_EXPIRED",
+                            "detail": "Session expired or invalid. Please sign in again.",
+                        }))
+                        await websocket.close(code=4401, reason="Token expired")
+                        break
+                elif mtype == "ping":
+                    exp_ts = ws_manager.market_socket_exp.get(websocket)
+                    if exp_ts is not None and time.time() > exp_ts:
+                        await websocket.send_text(dumps_json({
+                            "event": "AUTH_EXPIRED",
+                            "detail": "Session expired. Please sign in again.",
+                        }))
+                        await websocket.close(code=4401, reason="Token expired")
+                        break
                     await websocket.send_text(dumps_json({"type": "pong", "ts": int(time.time() * 1000)}))
                 elif mtype == "resync":
-                    snap = market_engine.build_tick_payload("SNAPSHOT")
-                    await websocket.send_text(dumps_json(snap))
+                    await websocket.send_text(market_engine.get_snapshot_json())
+            except WebSocketDisconnect:
+                raise
             except Exception:
                 pass
     except WebSocketDisconnect:
@@ -1170,17 +1501,44 @@ async def market_websocket(websocket: WebSocket, token: str | None = Query(defau
 
 
 @app.websocket("/ws/admin")
-async def admin_websocket(websocket: WebSocket, secret: str = Query(default=""), token: str = Query(default="")):
-    authorized = secret == settings.ADMIN_SECRET_KEY
-    if not authorized and token:
-        try:
-            payload = decode_token(token)
-            authorized = payload.get("role") == "ADMIN"
-        except HTTPException:
-            authorized = False
+async def admin_websocket(websocket: WebSocket):
+    if "secret" in websocket.query_params or "token" in websocket.query_params:
+        await websocket.close(code=1008, reason="Admin credentials disallowed in URL")
+        return
+
+    await websocket.accept()
+    client_host = websocket.client.host if websocket.client else "ws"
+    authorized = False
+    try:
+        raw_auth = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
+        auth_msg = json.loads(raw_auth)
+        if auth_msg.get("type") == "auth":
+            tok = auth_msg.get("token")
+            sec = auth_msg.get("secret")
+            if isinstance(tok, str) and tok:
+                try:
+                    payload = decode_token(tok)
+                    authorized = payload.get("role") == "ADMIN"
+                except HTTPException:
+                    authorized = False
+            elif isinstance(sec, str) and sec:
+                try:
+                    admin_auth_limiter.check_or_raise(client_host)
+                    if hmac.compare_digest(sec, settings.ADMIN_SECRET_KEY):
+                        admin_auth_limiter.clear(client_host)
+                        authorized = True
+                    else:
+                        admin_auth_limiter.record_failure(client_host)
+                except HTTPException:
+                    authorized = False
+    except Exception:
+        authorized = False
 
     if not authorized:
-        await websocket.close(code=1008)
+        try:
+            await websocket.close(code=1008, reason="Unauthorized")
+        except Exception:
+            pass
         return
 
     await ws_manager.connect_admin(websocket)

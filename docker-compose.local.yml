@@ -1,20 +1,27 @@
+name: genesis-standby
+
 services:
-  postgres:
+  standby_postgres:
     image: postgres:15-alpine
     container_name: genesis_local_postgres
     restart: always
     command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=256MB"]
     environment:
-      POSTGRES_USER: genesis_admin
-      POSTGRES_PASSWORD: genesis_local_pass
-      POSTGRES_DB: genesis_db
+      POSTGRES_USER: ${POSTGRES_USER:-genesis_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-genesis_local_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-genesis_db}
     volumes:
       - ./pgdata_local:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U genesis_admin -d genesis_db"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-genesis_admin} -d ${POSTGRES_DB:-genesis_db}"]
       interval: 3s
       timeout: 3s
       retries: 10
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - genesis_local_net
 
@@ -23,34 +30,39 @@ services:
     container_name: genesis_local_backend
     restart: always
     environment:
-      ENVIRONMENT: local_docker
-      DATABASE_URL: postgresql+asyncpg://genesis_admin:genesis_local_pass@postgres:5432/genesis_db
-      SECRET_KEY: genesis_jwt_secret_key_2026_vitb_change_in_prod
-      ADMIN_SECRET_KEY: ${ADMIN_SECRET_KEY:-genesis_admin_master_2026}
-      CORS_ORIGINS: ${CORS_ORIGINS:-*}
-      SNAPSHOT_INTERVAL_SECONDS: ${SNAPSHOT_INTERVAL_SECONDS:-5.0}
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-genesis_admin}:${POSTGRES_PASSWORD:-genesis_local_pass}@standby_postgres:5432/${POSTGRES_DB:-genesis_db}
+      SECRET_KEY: ${SECRET_KEY:?Set unique SECRET_KEY in .env matching primary}
+      ADMIN_SECRET_KEY: ${ADMIN_SECRET_KEY:?Set unique ADMIN_SECRET_KEY in .env matching primary}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      SNAPSHOT_INTERVAL_SECONDS: ${SNAPSHOT_INTERVAL_SECONDS:-30.0}
       AUTO_RESTORE_ON_BOOT: ${AUTO_RESTORE_ON_BOOT:-true}
       STANDBY_SYNC_URL: ${STANDBY_SYNC_URL:-}
       PRIMARY_SYNC_URL: ${PRIMARY_SYNC_URL:-}
-      STANDBY_SYNC_SECRET: ${STANDBY_SYNC_SECRET:-genesis_standby_sync_2026}
+      STANDBY_SYNC_SECRET: ${STANDBY_SYNC_SECRET:?Set unique STANDBY_SYNC_SECRET in .env}
       SUPABASE_URL: ${SUPABASE_URL:-}
       SUPABASE_SERVICE_KEY: ${SUPABASE_SERVICE_KEY:-}
       SUPABASE_DB_URL: ${SUPABASE_DB_URL:-}
       SUPABASE_SNAPSHOT_TABLE: ${SUPABASE_SNAPSHOT_TABLE:-genesis_snapshots}
       BACKUP_DIR: /app/backups
     volumes:
-      - ./backups:/app/backups
+      - ./backups_standby:/app/backups
     depends_on:
-      postgres:
+      standby_postgres:
         condition: service_healthy
     ulimits:
       nofile:
         soft: 65535
         hard: 65535
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - genesis_local_net
 
-  nginx:
+  standby_nginx:
     build:
       context: .
       dockerfile: nginx/Dockerfile
@@ -61,7 +73,7 @@ services:
     container_name: genesis_local_nginx
     restart: always
     ports:
-      - "8080:80"
+      - "8080:8080"
     volumes:
       - ./nginx/nginx.local.conf:/etc/nginx/nginx.conf:ro
     depends_on:
@@ -70,6 +82,11 @@ services:
       nofile:
         soft: 65535
         hard: 65535
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - genesis_local_net
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -21,7 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
-import { apiFetch } from "../lib/gateway";
+import { apiFetch, formatSignedInr } from "../lib/gateway";
 import { PreferredOrderSide, useMarketStore } from "../store/useMarketStore";
 import { CompanyIcon } from "./CompanyIcon";
 
@@ -82,6 +82,8 @@ export function ExecutionDock() {
   const isFrozen = useMarketStore((s) => s.user?.is_frozen ?? false);
   const activeScenarioName = useMarketStore((s) => s.activeScenarioName);
   const applyPortfolioUpdate = useMarketStore((s) => s.applyPortfolioUpdate);
+  const resetSession = useMarketStore((s) => s.resetSession);
+  const pendingOrderRef = useRef<{ signature: string; clientOrderId: string } | null>(null);
 
   useEffect(() => {
     setTab(preferredOrderTab);
@@ -90,6 +92,7 @@ export function ExecutionDock() {
 
   useEffect(() => {
     setFeedback(null);
+    pendingOrderRef.current = null;
   }, [selectedSymbol, tab]);
 
   const existingLong = portfolio?.holdings.find(
@@ -166,10 +169,21 @@ export function ExecutionDock() {
     if (!stock || !validQty || validationError || !isMarketOpen || isFrozen) return;
     setSubmitting(true);
     setFeedback(null);
-    const clientOrderId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+
+    // Bug 12 fix: Reuse client_order_id across retries after ambiguous timeout/5xx so an order never fills twice
+    const signature = `${selectedSymbol}:${tab}:${qty}`;
+    if (!pendingOrderRef.current || pendingOrderRef.current.signature !== signature) {
+      pendingOrderRef.current = {
+        signature,
+        clientOrderId: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
+      };
+    }
+    const clientOrderId = pendingOrderRef.current.clientOrderId;
+
     try {
       const res = await apiFetch<any>("/api/v1/trade/order", {
         method: "POST",
+        timeoutMs: 15000,
         body: JSON.stringify({
           symbol: selectedSymbol,
           action: tab,
@@ -177,6 +191,7 @@ export function ExecutionDock() {
           client_order_id: clientOrderId,
         }),
       });
+      pendingOrderRef.current = null;
       if (res.portfolio) {
         applyPortfolioUpdate(res.portfolio, {
           id: res.transaction_id,
@@ -193,7 +208,17 @@ export function ExecutionDock() {
       setFeedback({ kind: "ok", text: msg });
       toast.success(msg, { duration: 3000 });
     } catch (err: any) {
-      const errMsg = err?.message || "Order rejected";
+      if (err?.status === 401) {
+        pendingOrderRef.current = null;
+        resetSession(true);
+        toast.error("Session expired — please sign in again.");
+        return;
+      }
+      // Clear idempotency key on definitive 4xx rejections; preserve on timeout/5xx/network error!
+      if (typeof err?.status === "number" && err.status >= 400 && err.status < 500) {
+        pendingOrderRef.current = null;
+      }
+      const errMsg = err?.message || "Order failed or timed out — tap again to safely verify/retry.";
       setFeedback({ kind: "err", text: errMsg });
       toast.error(errMsg);
     } finally {
@@ -461,11 +486,7 @@ export function ExecutionDock() {
                       cash - orderValue >= 0 ? "text-[var(--tv-muted)]" : "text-[#DC4C5A]"
                     }`}
                   >
-                    ₹
-                    {(cash - orderValue).toLocaleString("en-IN", {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
+                    {formatSignedInr(cash - orderValue, false)}
                   </span>
                 </div>
               </>
@@ -502,12 +523,7 @@ export function ExecutionDock() {
                         : "text-[#DC4C5A]"
                     }`}
                   >
-                    {estClosePnl === null
-                      ? "—"
-                      : `${estClosePnl >= 0 ? "+" : ""}₹${estClosePnl.toLocaleString("en-IN", {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}`}
+                    {estClosePnl === null ? "—" : formatSignedInr(estClosePnl, true)}
                   </span>
                 </div>
               </>

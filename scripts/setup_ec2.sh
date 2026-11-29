@@ -73,10 +73,14 @@ if [[ ! -f .env ]]; then
   cp .env.example .env
   RAND_PG=$(openssl rand -hex 12)
   RAND_JWT=$(openssl rand -hex 24)
+  RAND_ADM=$(openssl rand -hex 20)
+  RAND_SYNC=$(openssl rand -hex 20)
   sed -i.bak "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=${RAND_PG}/" .env
   sed -i.bak "s/^SECRET_KEY=.*/SECRET_KEY=${RAND_JWT}/" .env
+  sed -i.bak "s/^ADMIN_SECRET_KEY=.*/ADMIN_SECRET_KEY=${RAND_ADM}/" .env
+  sed -i.bak "s/^STANDBY_SYNC_SECRET=.*/STANDBY_SYNC_SECRET=${RAND_SYNC}/" .env
   rm -f .env.bak
-  echo "Created .env with auto-generated Postgres & JWT secrets (set ADMIN_SECRET_KEY / SUPABASE / S3 as needed)."
+  echo "Created .env with auto-generated Postgres, JWT, Admin & Standby secrets (check .env for keys)."
 fi
 
 set_env_var() {

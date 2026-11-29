@@ -1,29 +1,18 @@
 import { CandleBar } from "./types";
 
-const PRIMARY_HTTP = import.meta.env.VITE_API_URL || "";
+const PRIMARY_HTTP = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
 const FALLBACK_RAW = import.meta.env.VITE_FALLBACK_URLS || "";
 
-function readApiOverride(): string {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const qp = params.get("api")?.trim();
-    if (qp && /^https?:\/\//i.test(qp)) {
-      const normalized = qp.replace(/\/+$/, "");
-      localStorage.setItem("genesis_api_override", normalized);
-      return normalized;
-    }
-    const stored = localStorage.getItem("genesis_api_override")?.trim() || "";
-    return /^https?:\/\//i.test(stored) ? stored.replace(/\/+$/, "") : "";
-  } catch {
-    return "";
-  }
+// Scrub any previously cached ?api= override or raw admin secret from prior builds
+try {
+  localStorage.removeItem("genesis_api_override");
+  localStorage.removeItem("genesis_admin_secret");
+} catch {
+  // ignore storage unavailability
 }
-
-const RUNTIME_OVERRIDE = readApiOverride();
 
 export const GATEWAY_HTTP_ENDPOINTS: string[] = (() => {
   const explicit = [
-    RUNTIME_OVERRIDE,
     PRIMARY_HTTP,
     ...FALLBACK_RAW.split(",")
       .map((s: string) => s.trim().replace(/\/+$/, ""))
@@ -59,6 +48,17 @@ export function rotateGateway(): string {
   return getActiveHttpBase();
 }
 
+export function formatSignedInr(val: number, showPlus = true): string {
+  const safe = Math.abs(val) < 0.005 ? 0 : val;
+  const absFormatted = Math.abs(safe).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  if (safe < 0) return `-₹${absFormatted}`;
+  if (safe > 0 && showPlus) return `+₹${absFormatted}`;
+  return `₹${absFormatted}`;
+}
+
 export class ApiError extends Error {
   status?: number;
   constructor(message: string, status?: number) {
@@ -68,19 +68,26 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = localStorage.getItem("genesis_token");
-  const adminSecret = localStorage.getItem("genesis_admin_secret");
+export interface ApiRequestInit extends RequestInit {
+  timeoutMs?: number;
+}
+
+export async function apiFetch<T>(path: string, init: ApiRequestInit = {}): Promise<T> {
+  const isAdminPath = path.includes("/admin") || path.includes("/system/");
+  const studentToken = localStorage.getItem("genesis_token");
+  const adminToken = localStorage.getItem("genesis_admin_token");
+  const { timeoutMs = 8000, ...fetchInit } = init;
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    ...(init.headers as Record<string, string> | undefined),
+    ...(fetchInit.headers as Record<string, string> | undefined),
   };
-  if (token && !headers["Authorization"]) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
-  if (adminSecret && (path.includes("/admin") || path.includes("/system/")) && !headers["X-Admin-Secret"]) {
-    headers["X-Admin-Secret"] = adminSecret;
+  if (!headers["Authorization"]) {
+    if (isAdminPath && adminToken) {
+      headers["Authorization"] = `Bearer ${adminToken}`;
+    } else if (!isAdminPath && studentToken) {
+      headers["Authorization"] = `Bearer ${studentToken}`;
+    }
   }
 
   let lastErr: Error | null = null;
@@ -90,9 +97,9 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     const base = getActiveHttpBase();
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       const res = await fetch(`${base}${path}`, {
-        ...init,
+        ...fetchInit,
         headers,
         signal: controller.signal,
       });
@@ -137,11 +144,22 @@ export function saveCandleRingCache(candlesBySymbol: Record<string, CandleBar[]>
   try {
     const trimmed: Record<string, CandleBar[]> = {};
     for (const [sym, bars] of Object.entries(candlesBySymbol)) {
-      trimmed[sym] = bars.slice(-120);
+      if (bars && bars.length > 0) {
+        trimmed[sym] = bars.slice(-240);
+      }
     }
     localStorage.setItem(CACHE_KEY, JSON.stringify(trimmed));
   } catch {
-    // quota full, ignore safely
+    // quota full, fallback to trimmed 120 bars
+    try {
+      const smaller: Record<string, CandleBar[]> = {};
+      for (const [sym, bars] of Object.entries(candlesBySymbol)) {
+        if (bars && bars.length > 0) smaller[sym] = bars.slice(-120);
+      }
+      localStorage.setItem(CACHE_KEY, JSON.stringify(smaller));
+    } catch {
+      // ignore cleanly
+    }
   }
 }
 

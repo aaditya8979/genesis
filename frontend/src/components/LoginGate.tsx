@@ -14,6 +14,7 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
   const theme = useResolvedTheme();
   const [email, setEmail] = useState("");
   const [regNo, setRegNo] = useState("");
+  const [loginCode, setLoginCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const hydrateBootstrap = useMarketStore((s) => s.hydrateBootstrap);
@@ -33,6 +34,7 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
         body: JSON.stringify({
           email: email.trim(),
           registration_no: regNo.trim(),
+          login_code: loginCode.trim().toUpperCase(),
         }),
       });
       localStorage.setItem("genesis_token", loginRes.access_token);
@@ -85,8 +87,8 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
         </div>
 
         <p className="text-sm text-[var(--tv-muted)] mb-6 leading-relaxed">
-          Sign in with your university email and registration number to access your{" "}
-          <span className="text-[var(--tv-text)] font-mono font-semibold">₹25,000.00</span> virtual trading wallet.
+          Sign in with your pre-registered university email, registration number, and single-use check-in code for your{" "}
+          <span className="text-[var(--tv-text)] font-mono font-semibold">₹25,000.00</span> wallet.
         </p>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -139,6 +141,34 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
             />
             <span className="field-error text-xs text-[#F23645] mt-1">
               Registration number must be at least 4 characters.
+            </span>
+          </div>
+
+          <div>
+            <label
+              htmlFor="student-code"
+              className="block text-xs font-semibold uppercase tracking-wider text-[var(--tv-muted)] mb-1.5"
+            >
+              One-Time Access Code
+            </label>
+            <input
+              id="student-code"
+              name="login_code"
+              type="text"
+              required
+              minLength={4}
+              maxLength={20}
+              spellCheck={false}
+              autoCapitalize="characters"
+              autoComplete="one-time-code"
+              enterKeyHint="done"
+              placeholder="6-char code from check-in desk"
+              value={loginCode}
+              onChange={(e) => setLoginCode(e.target.value.toUpperCase())}
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors tracking-widest"
+            />
+            <span className="field-error text-xs text-[#F23645] mt-1">
+              Enter the single-use access code issued by the organizer desk.
             </span>
           </div>
 

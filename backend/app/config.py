@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     # Real-Time Tick & Snapshot Intervals
     TICK_INTERVAL_SECONDS: float = 1.0
     JITTER_INTERVAL_SECONDS: float = 2.0
-    SNAPSHOT_INTERVAL_SECONDS: float = 5.0
+    SNAPSHOT_INTERVAL_SECONDS: float = 30.0
     BACKUP_DIR: str = "./backups"
     AUTO_RESTORE_ON_BOOT: bool = True
     STANDBY_SYNC_URL: str = ""
@@ -38,14 +38,44 @@ class Settings(BaseSettings):
     ORDER_RATE_LIMIT_WINDOW_SEC: float = 2.0
     ORDER_RATE_LIMIT_MAX_ORDERS: int = 5
 
-    CORS_ORIGINS: str = "*"
+    # Default empty = same-origin only (no wildcard third-party site access)
+    CORS_ORIGINS: str = ""
 
     class Config:
         env_file = ".env"
         extra = "ignore"
 
 
+_DEFAULT_INSECURE_VALUES = {
+    "",
+    "genesis_jwt_secret_key_2026_vitb_change_in_prod",
+    "genesis_jwt_secret_2026_prod_change_me",
+    "genesis_jwt_secret_2026_prod",
+    "genesis_admin_master_2026",
+    "genesis_standby_sync_2026",
+}
+
+
+def validate_security_settings(s: Settings) -> None:
+    """Refuse to start with default, empty, short, or reused secret keys outside tests."""
+    if s.ENVIRONMENT == "test":
+        return
+    for name in ("SECRET_KEY", "ADMIN_SECRET_KEY", "STANDBY_SYNC_SECRET"):
+        val = (getattr(s, name, "") or "").strip()
+        if val in _DEFAULT_INSECURE_VALUES or val.startswith("CHANGE_ME_") or len(val) < 16:
+            raise RuntimeError(
+                f"FATAL: {name} is unset, too short (<16 chars), or matches a known default. "
+                f"Set a unique strong {name} in .env before starting."
+            )
+    if s.SECRET_KEY == s.ADMIN_SECRET_KEY or s.STANDBY_SYNC_SECRET == s.ADMIN_SECRET_KEY or s.STANDBY_SYNC_SECRET == s.SECRET_KEY:
+        raise RuntimeError(
+            "FATAL: SECRET_KEY, ADMIN_SECRET_KEY, and STANDBY_SYNC_SECRET must all be distinct values."
+        )
+
+
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    s = Settings()
+    validate_security_settings(s)
+    return s
 

@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Briefcase, ChevronDown, ChevronUp, History, Info } from "lucide-react";
 import { toast } from "sonner";
-import { apiFetch } from "../lib/gateway";
+import { apiFetch, formatSignedInr } from "../lib/gateway";
 import { HoldingItem } from "../lib/types";
 import { useMarketStore } from "../store/useMarketStore";
 import { CompanyIcon } from "./CompanyIcon";
@@ -24,15 +24,22 @@ export function HoldingsBlotter() {
   const selectedSymbol = useMarketStore((s) => s.selectedSymbol);
   const setSelectedSymbol = useMarketStore((s) => s.setSelectedSymbol);
   const applyPortfolioUpdate = useMarketStore((s) => s.applyPortfolioUpdate);
+  const resetSession = useMarketStore((s) => s.resetSession);
+  const pendingExitsRef = useRef<Record<string, string>>({});
 
   const handleQuickExit = async (h: HoldingItem) => {
     const key = `${h.symbol}-${h.position_type}`;
     setExitingKey(key);
     const exitAction = h.position_type === "LONG" ? "SELL" : "COVER";
-    const clientOrderId = crypto.randomUUID ? crypto.randomUUID() : `exit-${Date.now()}-${Math.random()}`;
+    const sig = `${key}:${h.quantity}`;
+    if (!pendingExitsRef.current[sig]) {
+      pendingExitsRef.current[sig] = crypto.randomUUID ? crypto.randomUUID() : `exit-${Date.now()}-${Math.random()}`;
+    }
+    const clientOrderId = pendingExitsRef.current[sig];
     try {
       const res = await apiFetch<any>("/api/v1/trade/order", {
         method: "POST",
+        timeoutMs: 15000,
         body: JSON.stringify({
           symbol: h.symbol,
           action: exitAction,
@@ -40,6 +47,7 @@ export function HoldingsBlotter() {
           client_order_id: clientOrderId,
         }),
       });
+      delete pendingExitsRef.current[sig];
       if (res.portfolio) {
         applyPortfolioUpdate(res.portfolio, {
           id: res.transaction_id,
@@ -54,6 +62,14 @@ export function HoldingsBlotter() {
       }
       toast.success(`Closed ${h.quantity} ${h.symbol} (${h.position_type}) @ ₹${res.execution_price.toFixed(2)}`);
     } catch (err: any) {
+      if (err?.status === 401) {
+        resetSession(true);
+        toast.error("Session expired — please sign in again.");
+        return;
+      }
+      if (typeof err?.status === "number" && err.status >= 400 && err.status < 500) {
+        delete pendingExitsRef.current[sig];
+      }
       toast.error(err?.message || "Failed to close position");
     } finally {
       setExitingKey(null);
@@ -63,7 +79,7 @@ export function HoldingsBlotter() {
   const holdings = portfolio?.holdings ?? [];
 
   return (
-    <section className="bg-[var(--tv-surface)] border-t border-[var(--tv-border)] flex flex-col min-w-0 shrink-0">
+    <section className="order-4 lg:order-none bg-[var(--tv-surface)] border-t border-[var(--tv-border)] flex flex-col min-w-0 shrink-0">
       <div className="px-3 lg:px-4 border-b border-[var(--tv-border)] flex items-center justify-between h-9">
         <div role="tablist" aria-label="Positions and order history" className="flex items-center gap-5 h-full">
           <button
@@ -225,12 +241,7 @@ export function HoldingsBlotter() {
                             isProfit ? "text-[#12A88F]" : "text-[#DC4C5A]"
                           }`}
                         >
-                          {isProfit ? "+" : ""}₹
-                          {h.unrealized_pnl.toLocaleString("en-IN", {
-                            minimumFractionDigits: 2,
-                            maximumFractionDigits: 2,
-                          })}{" "}
-                          ({isProfit ? "+" : ""}
+                          {formatSignedInr(h.unrealized_pnl, true)} ({isProfit ? "+" : ""}
                           {h.pnl_pct.toFixed(2)}%)
                         </td>
                         <td className="py-2 px-4 text-right">
@@ -331,12 +342,7 @@ export function HoldingsBlotter() {
                             : "text-[var(--tv-muted)]"
                         }`}
                       >
-                        {t.realized_pnl !== 0
-                          ? `${t.realized_pnl > 0 ? "+" : ""}₹${t.realized_pnl.toLocaleString("en-IN", {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}`
-                          : "—"}
+                        {t.realized_pnl !== 0 ? formatSignedInr(t.realized_pnl, true) : "—"}
                       </td>
                     </tr>
                   );

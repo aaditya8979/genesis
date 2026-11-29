@@ -6,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -31,6 +32,8 @@ class User(Base):
     cohort: Mapped[str] = mapped_column(String(20), nullable=False, default="REAL", index=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="APPROVED")
     is_frozen: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    login_code_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    login_code_issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     wallet: Mapped["Wallet"] = relationship("Wallet", back_populates="user", uselist=False, cascade="all, delete-orphan")
@@ -91,6 +94,7 @@ class Holding(Base):
     position_type: Mapped[str] = mapped_column(String(10), nullable=False)  # LONG | SHORT
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     avg_entry_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    locked_collateral: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("0.00"))
 
     user: Mapped["User"] = relationship("User", back_populates="holdings")
 
@@ -105,7 +109,7 @@ class Transaction(Base):
     __tablename__ = "transactions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    client_order_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    client_order_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     stock_id: Mapped[str] = mapped_column(String(36), ForeignKey("stocks.id", ondelete="RESTRICT"), nullable=False)
     symbol: Mapped[str] = mapped_column(String(10), nullable=False)
@@ -114,9 +118,11 @@ class Transaction(Base):
     execution_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     total_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     realized_pnl: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("0.00"))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
     __table_args__ = (
+        UniqueConstraint("user_id", "client_order_id", name="uq_tx_user_client_order_id"),
+        Index("ix_tx_user_created_at", "user_id", "created_at"),
         CheckConstraint("action IN ('BUY', 'SELL', 'SHORT', 'COVER', 'LIQUIDATE')", name="chk_tx_action"),
         CheckConstraint("quantity > 0", name="chk_tx_qty_positive"),
     )
@@ -142,5 +148,5 @@ class AdminAuditLog(Base):
     action_type: Mapped[str] = mapped_column(String(50), nullable=False)
     target_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     details: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 

@@ -6,6 +6,8 @@ import math
 import random
 import time
 
+import orjson
+
 from app.config import get_settings
 from app.scenarios_config import SCENARIOS_MAP, STOCKS_CATALOG
 
@@ -306,21 +308,37 @@ class MarketEngine:
         self.active_era_id: str = "BASE"
         self.active_scenario_name: str = "Normal Trading — Round 0 Base"
         self.active_headline: str = "GENESIS 2026 Market Floor Open — ₹25,000 Virtual Capital Credited"
+        self.triggered_era_ids: set[str] = set()
         self.event_feed: deque = deque(maxlen=15)
         self.chart_markers: deque = deque(maxlen=30)
         self.seq: int = 0
-        self.tick_history: deque = deque(maxlen=180)
+        self.tick_history: deque = deque(maxlen=5)
         self.last_orders_per_sec: float = 0.0
         self._order_timestamps: deque = deque()
         self.sector_waves: dict[str, float] = {}
         self._next_sector_rotation_ts: float = 0.0
+        self._state_version: int = 0
+        self._last_broadcast_stocks: dict[str, dict] = {}
+        self._cached_bootstrap_version: int = -1
+        self._cached_bootstrap_json: bytes = b"[]"
+        self._cached_poll_seq: int = -1
+        self._cached_poll_json: bytes = b"{}"
+        self._cached_unchanged_seq: int = -1
+        self._cached_unchanged_json: bytes = b"{}"
+        self._cached_snapshot_version: int = -1
+        self._cached_snapshot_json: str = "{}"
         self.init_from_catalog()
+
+    def mark_dirty(self) -> None:
+        self._state_version += 1
 
     def init_from_catalog(self) -> None:
         now_sec = int(time.time())
         self.stocks.clear()
         self.event_feed.clear()
         self.chart_markers.clear()
+        self.triggered_era_ids.clear()
+        self._last_broadcast_stocks.clear()
         self.event_feed.append({
             "id": f"init-{now_sec}",
             "time_ms": now_sec * 1000,
@@ -344,6 +362,7 @@ class MarketEngine:
             )
             st.seed_history(now_sec)
             self.stocks[st.symbol] = st
+        self.mark_dirty()
 
     def set_volatility_regime(self, regime: str, simulate_flow: bool = True) -> None:
         regime = regime.upper()
@@ -351,6 +370,7 @@ class MarketEngine:
             raise ValueError("Regime must be CALM, DYNAMIC, or FRENZY")
         self.volatility_regime = regime
         self.simulate_flow_enabled = simulate_flow
+        self.mark_dirty()
 
     def _get_vol_multiplier(self) -> float:
         if self.volatility_regime == "CALM":
@@ -365,6 +385,7 @@ class MarketEngine:
         while self._order_timestamps and self._order_timestamps[0] < now - 5.0:
             self._order_timestamps.popleft()
         self.last_orders_per_sec = round(len(self._order_timestamps) / 5.0, 2)
+        self.mark_dirty()
 
     def _refresh_sector_rotations(self, now_sec: float) -> None:
         if now_sec < self._next_sector_rotation_ts and self.sector_waves:
@@ -391,6 +412,7 @@ class MarketEngine:
             bucket = align_bucket(now_sec)
             for st in self.stocks.values():
                 st._upsert_candle(bucket, st.current_price, 0)
+        self.mark_dirty()
 
     def reset_market_to_base(self) -> None:
         """Restore all 30 equities smoothly back to Round 0 base prices with lively fresh candles."""
@@ -414,12 +436,10 @@ class MarketEngine:
             "symbol": symbol,
         })
 
-    def build_tick_payload(self, event_name: str = "PRICE_TICK") -> dict:
-        self.seq += 1
-        now = time.time()
-        payload = {
+    def _base_envelope(self, event_name: str, seq: int, now: float) -> dict:
+        return {
             "event": event_name,
-            "seq": self.seq,
+            "seq": seq,
             "server_time_ms": int(now * 1000),
             "is_market_open": self.is_market_open,
             "ticks_enabled": self.ticks_enabled,
@@ -427,14 +447,104 @@ class MarketEngine:
             "active_era_id": self.active_era_id,
             "active_scenario_name": self.active_scenario_name,
             "active_headline": self.active_headline,
-            "stocks": [st.to_tick_dict(now) for st in self.stocks.values()],
         }
-        # Omit static news & markers from 1Hz PRICE_TICK to save ~40% EC2 egress bandwidth across 1,000 sockets
+
+    def build_tick_payload(self, event_name: str = "PRICE_TICK") -> dict:
+        self.seq += 1
+        now = time.time()
+        payload = self._base_envelope(event_name, self.seq, now)
+        full_stocks = [st.to_tick_dict(now) for st in self.stocks.values()]
+        payload["stocks"] = full_stocks
+        for s in full_stocks:
+            self._last_broadcast_stocks[s["symbol"]] = s
         if event_name != "PRICE_TICK":
             payload["event_feed"] = list(self.event_feed)
             payload["chart_markers"] = list(self.chart_markers)
         self.tick_history.append(payload)
+        self._cached_poll_seq = -1
         return payload
+
+    def build_delta_tick_payload(self, event_name: str = "PRICE_TICK") -> dict:
+        """P3: Send changed stocks and changed fields only for 1Hz broadcasts."""
+        self.seq += 1
+        now = time.time()
+        payload = self._base_envelope(event_name, self.seq, now)
+        deltas: list[dict] = []
+
+        for st in self.stocks.values():
+            cur = st.to_tick_dict(now)
+            prev = self._last_broadcast_stocks.get(st.symbol)
+            if prev is None:
+                deltas.append(cur)
+                self._last_broadcast_stocks[st.symbol] = cur
+            else:
+                diff: dict = {}
+                for k, v in cur.items():
+                    if k == "symbol":
+                        continue
+                    if prev.get(k) != v:
+                        diff[k] = v
+                if diff:
+                    diff["symbol"] = st.symbol
+                    deltas.append(diff)
+                    self._last_broadcast_stocks[st.symbol] = cur
+
+        payload["stocks"] = deltas
+        if event_name != "PRICE_TICK":
+            payload["event_feed"] = list(self.event_feed)
+            payload["chart_markers"] = list(self.chart_markers)
+        return payload
+
+    def build_reset_payload(self) -> dict:
+        """Build MARKET_RESET broadcast containing fresh post-reset candle windows so UI clears old candles."""
+        self.seq += 1
+        now = time.time()
+        payload = self._base_envelope("MARKET_RESET", self.seq, now)
+        payload["reset"] = True
+        stocks_list = []
+        for st in self.stocks.values():
+            entry = st.to_tick_dict(now)
+            self._last_broadcast_stocks[st.symbol] = entry
+            entry_copy = dict(entry)
+            entry_copy["candles"] = [c.to_dict() for c in list(st.candles)[-60:]]
+            stocks_list.append(entry_copy)
+        payload["stocks"] = stocks_list
+        payload["event_feed"] = list(self.event_feed)
+        payload["chart_markers"] = list(self.chart_markers)
+        return payload
+
+    def get_snapshot_json(self) -> str:
+        """Cached serialized SNAPSHOT frame for WebSocket handshakes without mutating seq."""
+        if self._cached_snapshot_version != self._state_version:
+            now = time.time()
+            payload = self._base_envelope("SNAPSHOT", self.seq, now)
+            payload["stocks"] = [st.to_tick_dict(now) for st in self.stocks.values()]
+            payload["event_feed"] = list(self.event_feed)
+            payload["chart_markers"] = list(self.chart_markers)
+            self._cached_snapshot_json = orjson.dumps(payload).decode("utf-8")
+            self._cached_snapshot_version = self._state_version
+        return self._cached_snapshot_json
+
+    def get_poll_ticks_json(self, since_seq: int = 0) -> bytes:
+        """P5: Read-only cached poll response bytes (never mutates seq or reallocates dicts)."""
+        if since_seq >= self.seq and since_seq > 0:
+            if self._cached_unchanged_seq != self.seq:
+                self._cached_unchanged_json = orjson.dumps({
+                    **self._base_envelope("PRICE_TICK", self.seq, time.time()),
+                    "stocks": [],
+                })
+                self._cached_unchanged_seq = self.seq
+            return self._cached_unchanged_json
+
+        if self._cached_poll_seq != self._state_version:
+            now = time.time()
+            payload = self._base_envelope("PRICE_TICK", self.seq, now)
+            payload["stocks"] = [st.to_tick_dict(now) for st in self.stocks.values()]
+            payload["event_feed"] = list(self.event_feed)
+            payload["chart_markers"] = list(self.chart_markers)
+            self._cached_poll_json = orjson.dumps(payload)
+            self._cached_poll_seq = self._state_version
+        return self._cached_poll_json
 
     def get_bootstrap_catalog(self) -> list[dict]:
         now = time.time()
@@ -448,15 +558,25 @@ class MarketEngine:
             result.append(entry)
         return result
 
+    def get_bootstrap_catalog_json(self) -> bytes:
+        """P1: Cache serialized 30-stock + 480-candle bootstrap catalog bytes across 1,000 students."""
+        if self._cached_bootstrap_version != self._state_version:
+            self._cached_bootstrap_json = orjson.dumps(self.get_bootstrap_catalog())
+            self._cached_bootstrap_version = self._state_version
+        return self._cached_bootstrap_json
+
     def trigger_era(self, era_id: str) -> dict:
         if era_id not in SCENARIOS_MAP:
             raise ValueError(f"Unknown era_id: {era_id}")
+        if era_id in self.triggered_era_ids:
+            raise ValueError(f"Era '{SCENARIOS_MAP[era_id]['name']}' has already been triggered this round. Use Reset Base to start a fresh round.")
         era = SCENARIOS_MAP[era_id]
         now = time.time()
         for sym, st in self.stocks.items():
             delta = era["deltas"].get(sym, 0.0)
             st.apply_era_shock(delta, now)
         self.active_era_id = era["id"]
+        self.triggered_era_ids.add(era["id"])
         self.active_scenario_name = era["name"]
         self.active_headline = era["headline"]
 
@@ -469,6 +589,7 @@ class MarketEngine:
             "title": era["name"],
             "headline": era["headline"],
         })
+        self.mark_dirty()
         return era
 
     def inject_whale(self, symbol: str, side: str, qty: int) -> dict:
@@ -493,6 +614,7 @@ class MarketEngine:
             "title": f"{symbol} Whale {direction}",
             "headline": headline,
         })
+        self.mark_dirty()
         return {"symbol": symbol, "before": before, "after": after, "side": side, "qty": qty}
 
     def add_broadcast_event(self, headline: str) -> None:
@@ -505,6 +627,7 @@ class MarketEngine:
             "title": "Floor Broadcast",
             "headline": headline,
         })
+        self.mark_dirty()
 
     def export_runtime_state(self) -> dict:
         return {
@@ -514,6 +637,7 @@ class MarketEngine:
             "volatility_regime": self.volatility_regime,
             "simulate_flow_enabled": self.simulate_flow_enabled,
             "active_era_id": self.active_era_id,
+            "triggered_era_ids": sorted(self.triggered_era_ids),
             "active_scenario_name": self.active_scenario_name,
             "active_headline": self.active_headline,
             "event_feed": list(self.event_feed),
@@ -525,7 +649,7 @@ class MarketEngine:
                     "anchor_price": st.anchor_price,
                     "prev_price": st.prev_price,
                     "total_volume": st.total_volume,
-                    "candles": [c.to_dict() for c in list(st.candles)[-120:]],
+                    "candles": [c.to_dict() for c in st.candles],
                 }
                 for sym, st in self.stocks.items()
             },
@@ -538,6 +662,10 @@ class MarketEngine:
         self.volatility_regime = data.get("volatility_regime", "DYNAMIC")
         self.simulate_flow_enabled = data.get("simulate_flow_enabled", True)
         self.active_era_id = data.get("active_era_id", "BASE")
+        restored_eras = set(data.get("triggered_era_ids", []))
+        if self.active_era_id and self.active_era_id != "BASE":
+            restored_eras.add(self.active_era_id)
+        self.triggered_era_ids = restored_eras
         self.active_scenario_name = data.get("active_scenario_name", "Restored State")
         self.active_headline = data.get("active_headline", "Warm-Standby Failover Active")
         if data.get("event_feed"):
@@ -562,6 +690,8 @@ class MarketEngine:
                         st.candles.clear()
                         for c in valid_bars:
                             st.candles.append(CandleBar(**c))
+        self._last_broadcast_stocks.clear()
+        self.mark_dirty()
 
 
 market_engine = MarketEngine()

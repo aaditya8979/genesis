@@ -18,7 +18,11 @@ RUN pip install --upgrade pip && pip install -r requirements.txt
 COPY app ./app
 COPY tests ./tests
 
-RUN mkdir -p /app/backups
+RUN useradd --uid 1000 --create-home --shell /bin/sh genesis \
+    && mkdir -p /app/backups \
+    && chown -R genesis:genesis /app
+
+USER genesis
 
 EXPOSE 8000
 

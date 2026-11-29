@@ -15,8 +15,20 @@ from app.ws_manager import ws_manager
 
 settings = get_settings()
 
-# Per-user asyncio lock serializes concurrent clicks from the SAME user (zero contention across different users)
+# Per-user asyncio lock serializes concurrent clicks / topups / liquidations from the SAME user
 _user_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+_ledger_version: int = 0
+
+
+def bump_ledger_version() -> int:
+    global _ledger_version
+    _ledger_version += 1
+    return _ledger_version
+
+
+def get_ledger_version() -> int:
+    return _ledger_version
 
 
 def d2(val: float | Decimal | int) -> Decimal:
@@ -138,9 +150,12 @@ async def execute_trade(
     if user.status != "APPROVED":
         raise HTTPException(status_code=403, detail="Account pending admin approval.")
 
-    # Idempotency check BEFORE acquiring locks / mutating state
+    # Idempotency check scoped strictly to user_id BEFORE acquiring locks / mutating state
     existing_tx_res = await db.execute(
-        select(Transaction).where(Transaction.client_order_id == client_order_id)
+        select(Transaction).where(
+            Transaction.user_id == user.id,
+            Transaction.client_order_id == client_order_id,
+        )
     )
     existing_tx = existing_tx_res.scalar_one_or_none()
     if existing_tx is not None:
@@ -179,9 +194,12 @@ async def _execute_trade_locked(
     quantity: int,
     client_order_id: str,
 ) -> dict:
-    # Re-check idempotency inside lock in case duplicate request raced
+    # Re-check idempotency inside lock (scoped to user_id) in case duplicate request raced
     existing_tx_res = await db.execute(
-        select(Transaction).where(Transaction.client_order_id == client_order_id)
+        select(Transaction).where(
+            Transaction.user_id == user.id,
+            Transaction.client_order_id == client_order_id,
+        )
     )
     existing_tx = existing_tx_res.scalar_one_or_none()
     if existing_tx is not None:
@@ -222,7 +240,20 @@ async def _execute_trade_locked(
     holdings_res = await db.execute(holdings_stmt)
     all_holdings = holdings_res.scalars().all()
 
-    exec_price = d2(market_engine.stocks[symbol].current_price)
+    # Bug 1 fix: Include price impact + bid/ask spread directly in fill price so instant round-trips cannot profit.
+    # BUY/COVER push price up and fill at ask; SELL/SHORT push price down and fill at bid.
+    stock_state = market_engine.stocks[symbol]
+    mid_price = d2(stock_state.current_price)
+    effective_depth = Decimal(str(stock_state.liquidity_depth)) * Decimal("3.5")
+    impact_pct = min(Decimal("0.25"), Decimal(quantity) / effective_depth)
+    spread_pct = Decimal("0.0025")
+    if action in ("BUY", "COVER"):
+        raw_exec = d2(mid_price * (Decimal("1") + impact_pct) * (Decimal("1") + spread_pct))
+        exec_price = max(raw_exec, mid_price + Decimal("0.01"))
+    else:
+        raw_exec = d2(mid_price * (Decimal("1") - impact_pct) * (Decimal("1") - spread_pct))
+        exec_price = min(raw_exec, mid_price - Decimal("0.01")) if mid_price > d2(settings.PRICE_FLOOR) else d2(settings.PRICE_FLOOR)
+    exec_price = max(d2(settings.PRICE_FLOOR), exec_price)
     qty_dec = Decimal(quantity)
     order_value = d2(exec_price * qty_dec)
 
@@ -320,10 +351,14 @@ async def _execute_trade_locked(
         wallet.cash_balance = d2(wallet.cash_balance - order_value)
         wallet.collateral_locked = d2(wallet.collateral_locked + order_value)
         if current_short_holding:
+            existing_locked = d2(getattr(current_short_holding, "locked_collateral", Decimal("0.00")) or Decimal("0.00"))
+            if existing_locked <= Decimal("0.00"):
+                existing_locked = d2(Decimal(current_short_holding.quantity) * d2(current_short_holding.avg_entry_price))
             old_total = d2(Decimal(current_short_holding.quantity) * current_short_holding.avg_entry_price)
             new_avg = d2((old_total + order_value) / Decimal(post_qty))
             current_short_holding.quantity = post_qty
             current_short_holding.avg_entry_price = new_avg
+            current_short_holding.locked_collateral = d2(existing_locked + order_value)
         else:
             db.add(Holding(
                 user_id=user.id,
@@ -332,6 +367,7 @@ async def _execute_trade_locked(
                 position_type="SHORT",
                 quantity=quantity,
                 avg_entry_price=exec_price,
+                locked_collateral=order_value,
             ))
 
     elif action == "COVER":
@@ -340,8 +376,23 @@ async def _execute_trade_locked(
             raise HTTPException(status_code=400, detail=f"No open short position to cover (short {avail} of {symbol}).")
 
         entry_price = d2(current_short_holding.avg_entry_price)
-        locked_for_portion = d2(entry_price * qty_dec)
-        realized_pnl = d2((entry_price - exec_price) * qty_dec)
+        pos_locked = d2(getattr(current_short_holding, "locked_collateral", Decimal("0.00")) or Decimal("0.00"))
+        if pos_locked <= Decimal("0.00"):
+            pos_locked = d2(entry_price * Decimal(current_short_holding.quantity))
+
+        other_shorts = [h for h in all_holdings if h.position_type == "SHORT" and h.id != current_short_holding.id]
+        if current_short_holding.quantity == quantity:
+            if not other_shorts:
+                # Drain any rounding residual on final short close so ₹0.05 never stays locked
+                locked_for_portion = d2(wallet.collateral_locked)
+            else:
+                locked_for_portion = min(d2(wallet.collateral_locked), pos_locked)
+        else:
+            proportional = d2(pos_locked * qty_dec / Decimal(current_short_holding.quantity))
+            locked_for_portion = min(d2(wallet.collateral_locked), proportional)
+            current_short_holding.locked_collateral = max(Decimal("0.00"), d2(pos_locked - locked_for_portion))
+
+        realized_pnl = d2(locked_for_portion - order_value)
         returned_cash = max(Decimal("0.00"), d2(locked_for_portion + realized_pnl))
 
         wallet.collateral_locked = max(Decimal("0.00"), d2(wallet.collateral_locked - locked_for_portion))
@@ -365,6 +416,7 @@ async def _execute_trade_locked(
     )
     db.add(tx)
     await db.commit()
+    bump_ledger_version()
 
     # Apply AMM price impact in RAM immediately after atomic DB commit succeeds.
     # Avoid locking the global stocks row on every student trade; background sync persists prices.
@@ -390,32 +442,67 @@ async def _execute_trade_locked(
 async def run_short_squeeze_supervisor(db: AsyncSession) -> list[dict]:
     """Forced +80% cover check so short sellers cannot go deeply negative."""
     res = await db.execute(select(Holding).where(Holding.position_type == "SHORT"))
-    short_holdings = res.scalars().all()
+    candidates = [
+        (h.id, h.user_id, h.symbol)
+        for h in res.scalars().all()
+        if h.symbol in market_engine.stocks
+        and d2(market_engine.stocks[h.symbol].current_price)
+        >= d2(d2(h.avg_entry_price) * Decimal(str(settings.SHORT_SQUEEZE_THRESHOLD)))
+    ]
     liquidations: list[dict] = []
+    is_sqlite = db.bind.dialect.name == "sqlite" if db.bind else False
 
-    for h in short_holdings:
-        if h.symbol not in market_engine.stocks:
+    for holding_id, user_id, sym in candidates:
+        if sym not in market_engine.stocks:
             continue
-        cur_price = d2(market_engine.stocks[h.symbol].current_price)
-        entry_price = d2(h.avg_entry_price)
-        threshold = d2(entry_price * Decimal(str(settings.SHORT_SQUEEZE_THRESHOLD)))
-        if cur_price >= threshold:
-            wallet_res = await db.execute(select(Wallet).where(Wallet.user_id == h.user_id))
+        async with _user_locks[user_id]:
+            h_stmt = select(Holding).where(Holding.id == holding_id)
+            if not is_sqlite:
+                h_stmt = h_stmt.with_for_update()
+            h_res = await db.execute(h_stmt)
+            h = h_res.scalar_one_or_none()
+            if h is None:
+                continue
+
+            cur_price = d2(market_engine.stocks[sym].current_price)
+            entry_price = d2(h.avg_entry_price)
+            threshold = d2(entry_price * Decimal(str(settings.SHORT_SQUEEZE_THRESHOLD)))
+            if cur_price < threshold:
+                continue
+
+            w_stmt = select(Wallet).where(Wallet.user_id == user_id)
+            if not is_sqlite:
+                w_stmt = w_stmt.with_for_update()
+            wallet_res = await db.execute(w_stmt)
             wallet = wallet_res.scalar_one_or_none()
             if wallet is None:
                 continue
+
+            other_shorts_res = await db.execute(
+                select(Holding.id).where(
+                    Holding.user_id == user_id,
+                    Holding.position_type == "SHORT",
+                    Holding.id != h.id,
+                )
+            )
+            has_other_shorts = other_shorts_res.first() is not None
+
             qty_dec = Decimal(h.quantity)
-            locked_portion = d2(entry_price * qty_dec)
-            pnl = d2((entry_price - cur_price) * qty_dec)
+            pos_locked = d2(getattr(h, "locked_collateral", Decimal("0.00")) or Decimal("0.00"))
+            if pos_locked <= Decimal("0.00"):
+                pos_locked = d2(entry_price * qty_dec)
+            locked_portion = d2(wallet.collateral_locked) if not has_other_shorts else min(d2(wallet.collateral_locked), pos_locked)
+
+            pnl = d2(locked_portion - d2(cur_price * qty_dec))
             returned = max(Decimal("0.00"), d2(locked_portion + pnl))
             wallet.collateral_locked = max(Decimal("0.00"), d2(wallet.collateral_locked - locked_portion))
             wallet.cash_balance = d2(wallet.cash_balance + returned)
 
             tx = Transaction(
                 client_order_id=f"squeeze-{h.id}-{int(time.time()*1000)}",
-                user_id=h.user_id,
+                user_id=user_id,
                 stock_id=h.stock_id,
-                symbol=h.symbol,
+                symbol=sym,
                 action="LIQUIDATE",
                 quantity=h.quantity,
                 execution_price=cur_price,
@@ -425,24 +512,24 @@ async def run_short_squeeze_supervisor(db: AsyncSession) -> list[dict]:
             db.add(tx)
             db.add(AdminAuditLog(
                 action_type="SHORT_SQUEEZE_LIQUIDATION",
-                target_user_id=h.user_id,
-                details=f"Auto-liquidated {h.quantity} short {h.symbol} @ ₹{cur_price} (entry ₹{entry_price})",
+                target_user_id=user_id,
+                details=f"Auto-liquidated {h.quantity} short {sym} @ ₹{cur_price} (entry ₹{entry_price})",
             ))
             await db.delete(h)
+            await db.commit()
+            bump_ledger_version()
             liquidations.append({
-                "user_id": h.user_id,
-                "symbol": h.symbol,
+                "user_id": user_id,
+                "symbol": sym,
                 "qty": h.quantity,
                 "price": float(cur_price),
                 "pnl": float(pnl),
             })
 
-    if liquidations:
-        await db.commit()
-        for liq in liquidations:
-            await ws_manager.send_to_user(liq["user_id"], {
-                "event": "FORCED_LIQUIDATION",
-                "data": liq,
-            })
+    for liq in liquidations:
+        await ws_manager.send_to_user(liq["user_id"], {
+            "event": "FORCED_LIQUIDATION",
+            "data": liq,
+        })
 
     return liquidations

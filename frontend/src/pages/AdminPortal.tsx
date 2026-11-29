@@ -42,14 +42,16 @@ function csvSafeCell(v: string | number | boolean): string {
 
 export function AdminPortal({ onBackTerminal }: Props) {
   const theme = useResolvedTheme();
-  const [secretInput, setSecretInput] = useState(localStorage.getItem("genesis_admin_secret") || "");
-  const [authorized, setAuthorized] = useState(Boolean(localStorage.getItem("genesis_admin_secret")));
+  const [secretInput, setSecretInput] = useState("");
+  const [authorized, setAuthorized] = useState(Boolean(localStorage.getItem("genesis_admin_token")));
+  const [wsStatus, setWsStatus] = useState<"LIVE" | "RECONNECTING" | "SUPERSEDED">("RECONNECTING");
   const [overview, setOverview] = useState<any>(null);
 
   // Instant Top-Up & Lookup State
   const [lookupReg, setLookupReg] = useState("");
   const [topupAmount, setTopupAmount] = useState(5000);
   const [lookedUpUser, setLookedUpUser] = useState<any>(null);
+  const [latestIssuedCode, setLatestIssuedCode] = useState<{ registration_no: string; code: string } | null>(null);
 
   // Cohort & Real Participant Import State
   const [cohortTab, setCohortTab] = useState<CohortTab>("REAL");
@@ -59,6 +61,7 @@ export function AdminPortal({ onBackTerminal }: Props) {
   const [singleName, setSingleName] = useState("");
   const [bulkCsvText, setBulkCsvText] = useState("");
   const [importCash, setImportCash] = useState(25000);
+  const [issuedBatchCodes, setIssuedBatchCodes] = useState<Array<{ registration_no: string; email: string; full_name: string; login_code: string }>>([]);
 
   // Market Controls State
   const [whaleSymbol, setWhaleSymbol] = useState("TMND");
@@ -69,6 +72,7 @@ export function AdminPortal({ onBackTerminal }: Props) {
   const [broadcastText, setBroadcastText] = useState("");
   const [rosterSearch, setRosterSearch] = useState("");
   const [backupBusy, setBackupBusy] = useState(false);
+  const [wsReconnectNonce, setWsReconnectNonce] = useState(0);
   const restoreFileRef = useRef<HTMLInputElement | null>(null);
 
   const fetchOverview = async () => {
@@ -76,8 +80,8 @@ export function AdminPortal({ onBackTerminal }: Props) {
       const data = await apiFetch<any>("/api/v1/admin/overview");
       setOverview(data);
     } catch (err: any) {
-      if (err?.message?.includes("403") || err?.message?.includes("Admin")) {
-        localStorage.removeItem("genesis_admin_secret");
+      if (err?.status === 401 || err?.status === 403 || err?.message?.includes("403") || err?.message?.includes("Admin")) {
+        localStorage.removeItem("genesis_admin_token");
         setAuthorized(false);
       }
     }
@@ -85,42 +89,108 @@ export function AdminPortal({ onBackTerminal }: Props) {
 
   useEffect(() => {
     if (!authorized) return;
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    let pingTimer: number | null = null;
+    let reconnectTimer: number | null = null;
+    let retryCount = 0;
+
     fetchOverview();
 
-    const secret = localStorage.getItem("genesis_admin_secret") || "";
-    const ws = new WebSocket(getActiveWsUrl(`/ws/admin?secret=${encodeURIComponent(secret)}`));
-
-    ws.onmessage = (e) => {
-      try {
-        const msg = JSON.parse(e.data);
-        if (msg.event === "ADMIN_TELEMETRY") setOverview(msg.data);
-      } catch {
-        // ignore
+    const connectAdminWs = () => {
+      if (disposed) return;
+      const token = localStorage.getItem("genesis_admin_token") || "";
+      if (!token) {
+        setAuthorized(false);
+        return;
       }
+
+      setWsStatus("RECONNECTING");
+      ws = new WebSocket(getActiveWsUrl("/ws/admin"));
+
+      ws.onopen = () => {
+        if (disposed || !ws) {
+          ws?.close();
+          return;
+        }
+        // Send Admin JWT in frame payload rather than URL query params (Bug 9)
+        ws.send(JSON.stringify({ type: "auth", token }));
+        retryCount = 0;
+        setWsStatus("LIVE");
+        fetchOverview();
+
+        if (pingTimer) window.clearInterval(pingTimer);
+        pingTimer = window.setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) ws.send('{"type":"ping"}');
+        }, 15000);
+      };
+
+      ws.onmessage = (e) => {
+        try {
+          const msg = JSON.parse(e.data);
+          if (msg.event === "ADMIN_TELEMETRY") setOverview(msg.data);
+        } catch {
+          // ignore
+        }
+      };
+
+      ws.onclose = (evt) => {
+        if (pingTimer) {
+          window.clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (disposed) return;
+
+        if (evt.code === 4001) {
+          // P6: Superseded by another active Admin Desk tab
+          setWsStatus("SUPERSEDED");
+          toast.warning("Live telemetry paused: another Admin Desk tab is active.");
+          return;
+        }
+        if (evt.code === 1008) {
+          localStorage.removeItem("genesis_admin_token");
+          setAuthorized(false);
+          return;
+        }
+
+        // Bug 15: Auto-reconnect after backend restarts or network drops
+        setWsStatus("RECONNECTING");
+        retryCount += 1;
+        const delay = Math.min(1000 * Math.pow(2, Math.min(retryCount, 4)), 10000) + Math.random() * 1000;
+        reconnectTimer = window.setTimeout(connectAdminWs, delay);
+      };
+
+      ws.onerror = () => {
+        ws?.close();
+      };
     };
 
-    const ping = window.setInterval(() => {
-      if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"ping"}');
-    }, 15000);
+    connectAdminWs();
 
     return () => {
-      window.clearInterval(ping);
-      ws.close();
+      disposed = true;
+      if (pingTimer) window.clearInterval(pingTimer);
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
     };
-  }, [authorized]);
+  }, [authorized, wsReconnectNonce]);
 
   const handleAdminAuth = async (e: FormEvent) => {
     e.preventDefault();
     try {
-      await apiFetch("/api/v1/auth/admin-login", {
+      const res = await apiFetch<any>("/api/v1/auth/admin-login", {
         method: "POST",
         body: JSON.stringify({ secret_key: secretInput.trim() }),
       });
-      localStorage.setItem("genesis_admin_secret", secretInput.trim());
+      localStorage.setItem("genesis_admin_token", res.access_token);
+      setSecretInput("");
       setAuthorized(true);
       toast.success("Admin Command Desk unlocked");
-    } catch {
-      toast.error("Invalid Admin Secret Key");
+    } catch (err: any) {
+      toast.error(err?.message || "Invalid Admin Secret Key");
     }
   };
 
@@ -179,6 +249,20 @@ export function AdminPortal({ onBackTerminal }: Props) {
     }
   };
 
+  const handleIssueCode = async (regNo: string) => {
+    if (!regNo.trim()) return;
+    try {
+      const res = await apiFetch<any>(`/api/v1/admin/user/${encodeURIComponent(regNo.trim().toUpperCase())}/issue-code`, {
+        method: "POST",
+      });
+      setLatestIssuedCode({ registration_no: res.registration_no, code: res.login_code });
+      toast.success(`1-Time Code for ${res.registration_no}: ${res.login_code}`, { duration: 10000 });
+      fetchOverview();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to issue one-time code");
+    }
+  };
+
   const handleSingleRealAdd = async (e: FormEvent) => {
     e.preventDefault();
     if (!singleReg.trim() || !singleEmail.trim()) return;
@@ -196,7 +280,14 @@ export function AdminPortal({ onBackTerminal }: Props) {
           starting_cash: importCash,
         }),
       });
-      toast.success(`Saved REAL participant (${res.created} added, ${res.updated} updated)`);
+      if (Array.isArray(res.issued_codes) && res.issued_codes.length > 0) {
+        setIssuedBatchCodes(res.issued_codes);
+        const c = res.issued_codes[0];
+        setLatestIssuedCode({ registration_no: c.registration_no, code: c.login_code });
+        toast.success(`Saved ${c.registration_no} — 1-Time Code: ${c.login_code}`, { duration: 10000 });
+      } else {
+        toast.success(`Saved REAL participant (${res.created} added, ${res.updated} updated)`);
+      }
       setSingleReg("");
       setSingleEmail("");
       setSingleName("");
@@ -236,13 +327,34 @@ export function AdminPortal({ onBackTerminal }: Props) {
         method: "POST",
         body: JSON.stringify({ participants: items, starting_cash: importCash }),
       });
-      toast.success(`Real cohort imported: ${res.created} created, ${res.updated} updated`);
+      if (Array.isArray(res.issued_codes) && res.issued_codes.length > 0) {
+        setIssuedBatchCodes(res.issued_codes);
+      }
+      toast.success(`Real cohort imported: ${res.created} created, ${res.updated} updated (${res.issued_codes?.length ?? 0} codes issued)`);
       setBulkCsvText("");
       setCohortTab("REAL");
       fetchOverview();
     } catch (err: any) {
       toast.error(err?.message || "Bulk import failed");
     }
+  };
+
+  const downloadIssuedCodesCsv = () => {
+    if (issuedBatchCodes.length === 0) return;
+    const header = ["RegNo", "Email", "FullName", "OneTimeCode"];
+    const lines = [
+      header.join(","),
+      ...issuedBatchCodes.map((r) => [r.registration_no, r.email, r.full_name, r.login_code].map(csvSafeCell).join(",")),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "genesis-2026-checkin-codes.csv";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
   const exportTallyCsv = async () => {
@@ -342,9 +454,31 @@ export function AdminPortal({ onBackTerminal }: Props) {
   };
 
   const restoreFromSupabase = async () => {
+    if (
+      !window.confirm(
+        "Pull and restore the latest snapshot from Supabase Vault? A pre-restore backup of current live data will be saved first."
+      )
+    ) {
+      return;
+    }
     setBackupBusy(true);
     try {
-      const res = await apiFetch<any>("/api/v1/system/backup/restore-supabase", { method: "POST" });
+      let res: any;
+      try {
+        res = await apiFetch<any>("/api/v1/system/backup/restore-supabase?confirm=true", { method: "POST" });
+      } catch (err: any) {
+        if (err?.status === 409) {
+          const override = window.confirm(
+            `${err.message}\n\nProceeding will overwrite covered accounts back to this older Supabase snapshot. Force restore anyway?`
+          );
+          if (!override) return;
+          res = await apiFetch<any>("/api/v1/system/backup/restore-supabase?confirm=true&force=true", {
+            method: "POST",
+          });
+        } else {
+          throw err;
+        }
+      }
       toast.success(`Restored ${res.restored_users} users (seq #${res.seq}) from Supabase Vault!`);
       fetchOverview();
     } catch (err: any) {
@@ -362,10 +496,48 @@ export function AdminPortal({ onBackTerminal }: Props) {
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      const res = await apiFetch<any>("/api/v1/system/restore", {
-        method: "POST",
-        body: JSON.stringify(parsed),
-      });
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        parsed.schema_version !== 2 ||
+        !Array.isArray(parsed.users) ||
+        !Array.isArray(parsed.wallets) ||
+        !Array.isArray(parsed.holdings) ||
+        parsed.users.length === 0
+      ) {
+        toast.error("Invalid snapshot file: expected GENESIS schema v2 JSON with users, wallets & holdings.");
+        return;
+      }
+
+      const confirmed = window.confirm(
+        `Restore snapshot "${file.name}"?\n\n` +
+          `• Sequence: #${parsed.seq ?? 0}\n` +
+          `• Exported: ${parsed.exported_at ?? "unknown"}\n` +
+          `• Users: ${parsed.users.length}, Holdings: ${parsed.holdings.length}, Transactions: ${parsed.transactions?.length ?? 0}\n\n` +
+          `A pre-restore backup of current live state will be saved automatically first.`
+      );
+      if (!confirmed) return;
+
+      let res: any;
+      try {
+        res = await apiFetch<any>("/api/v1/system/restore?confirm=true", {
+          method: "POST",
+          body: JSON.stringify(parsed),
+        });
+      } catch (err: any) {
+        if (err?.status === 409) {
+          const forceConfirm = window.confirm(
+            `${err.message}\n\nRestoring an older snapshot may revert covered student cash/holdings. Force restore anyway?`
+          );
+          if (!forceConfirm) return;
+          res = await apiFetch<any>("/api/v1/system/restore?confirm=true&force=true", {
+            method: "POST",
+            body: JSON.stringify(parsed),
+          });
+        } else {
+          throw err;
+        }
+      }
       toast.success(`Restored ${res.restored_users} users & ${res.restored_holdings} holdings (seq #${res.seq})`);
       fetchOverview();
     } catch (err: any) {
@@ -375,11 +547,23 @@ export function AdminPortal({ onBackTerminal }: Props) {
     }
   };
 
-  const triggerEra = async (eraId: string) => {
+  const triggerEra = async (era: any) => {
+    const triggeredList: string[] = overview?.triggered_era_ids || [];
+    if (triggeredList.includes(era.id)) {
+      toast.warning(`${era.name} was already triggered in this round. Reset Base first to run it again.`);
+      return;
+    }
+    if (
+      !window.confirm(
+        `Trigger macro era shock "${era.name}" (${era.severity})?\n\nThis immediately reprices all floor stocks and can only run once per round.`
+      )
+    ) {
+      return;
+    }
     try {
       const res = await apiFetch<any>("/api/v1/admin/scenario/trigger", {
         method: "POST",
-        body: JSON.stringify({ era_id: eraId }),
+        body: JSON.stringify({ era_id: era.id }),
       });
       toast.success(`Triggered: ${res.era} (Liquidations: ${res.liquidations_triggered})`);
       fetchOverview();
@@ -553,6 +737,24 @@ export function AdminPortal({ onBackTerminal }: Props) {
           <span className="font-bold text-xs tracking-wider text-[var(--tv-text)]">
             GENESIS 2026 · ADMIN COMMAND
           </span>
+          {wsStatus === "LIVE" ? (
+            <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-[#089981]/15 border border-[#089981]/30 text-[#089981]">
+              LIVE WS
+            </span>
+          ) : wsStatus === "SUPERSEDED" ? (
+            <button
+              type="button"
+              onClick={() => setWsReconnectNonce((n) => n + 1)}
+              className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-[#D99A38]/15 border border-[#D99A38]/40 text-[#D99A38] hover:bg-[#D99A38]/25"
+              title="Another Admin tab took over live telemetry. Click to take over in this tab."
+            >
+              PAUSED · Take Over
+            </button>
+          ) : (
+            <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-[#DC4C5A]/15 border border-[#DC4C5A]/30 text-[#DC4C5A]">
+              RECONNECTING...
+            </span>
+          )}
           <span className="hidden md:inline text-[11px] font-mono px-2 py-0.5 rounded bg-[var(--tv-surface)] border border-[var(--tv-border)] text-[var(--tv-muted)]">
             {overview?.active_scenario_name || "Loading..."}
           </span>
@@ -620,6 +822,19 @@ export function AdminPortal({ onBackTerminal }: Props) {
             className="p-1.5 rounded hover:bg-[var(--tv-hover)] text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
           >
             {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              localStorage.removeItem("genesis_admin_token");
+              setAuthorized(false);
+            }}
+            title="Lock Admin Desk"
+            aria-label="Lock Admin Desk"
+            className="p-1.5 rounded hover:bg-[var(--tv-hover)] text-[var(--tv-muted)] hover:text-[#F23645] transition-colors"
+          >
+            <Lock className="w-4 h-4" />
           </button>
         </div>
       </header>
@@ -782,6 +997,26 @@ export function AdminPortal({ onBackTerminal }: Props) {
                     Net: ₹{lookedUpUser.portfolio.net_worth.toLocaleString("en-IN")}
                   </span>
                 </div>
+                {lookedUpUser.user.cohort === "REAL" && (
+                  <div className="pt-1.5 flex items-center justify-between gap-2 border-t border-[var(--tv-border)]/60">
+                    <button
+                      type="button"
+                      onClick={() => handleIssueCode(lookedUpUser.user.registration_no)}
+                      className="px-2 py-1 rounded bg-[#2962FF]/15 hover:bg-[#2962FF]/25 border border-[#2962FF]/35 text-[#2962FF] font-mono text-[10px] font-semibold"
+                    >
+                      Issue 1-Time Code
+                    </button>
+                    {latestIssuedCode && latestIssuedCode.registration_no === lookedUpUser.user.registration_no ? (
+                      <span className="font-mono text-[11px] font-bold text-[#089981] tracking-widest">
+                        CODE: {latestIssuedCode.code}
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[10px] text-[var(--tv-muted)]">
+                        {lookedUpUser.user.has_active_code ? "Active code issued" : "No unused code"}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -793,21 +1028,27 @@ export function AdminPortal({ onBackTerminal }: Props) {
             <div className="grid grid-cols-2 gap-1.5 max-h-[210px] overflow-y-auto scroller pr-1">
               {(overview?.eras || []).map((era: any) => {
                 const isActive = overview?.active_era_id === era.id;
+                const alreadyTriggered = (overview?.triggered_era_ids || []).includes(era.id);
                 return (
                   <button
                     key={era.id}
                     type="button"
-                    onClick={() => triggerEra(era.id)}
-                    className={`p-2 rounded text-left border text-[11px] transition-colors ${
+                    disabled={alreadyTriggered}
+                    onClick={() => triggerEra(era)}
+                    className={`p-2 rounded text-left border text-[11px] transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
                       isActive
                         ? "bg-[#2962FF]/15 border-[#2962FF] text-[var(--tv-text)]"
+                        : alreadyTriggered
+                        ? "bg-[var(--tv-bg)] border-[var(--tv-border)] text-[var(--tv-muted)]"
                         : era.severity === "CRASH"
                         ? "bg-[#F23645]/10 hover:bg-[#F23645]/20 border-[#F23645]/30 text-[var(--tv-text)]"
                         : "bg-[#089981]/10 hover:bg-[#089981]/20 border-[#089981]/30 text-[var(--tv-text)]"
                     }`}
                   >
                     <div className="font-semibold truncate">{era.name}</div>
-                    <div className="text-[9px] font-mono opacity-75">{era.severity}</div>
+                    <div className="text-[9px] font-mono opacity-75">
+                      {alreadyTriggered ? `${era.severity} · APPLIED` : era.severity}
+                    </div>
                   </button>
                 );
               })}
@@ -1105,14 +1346,42 @@ export function AdminPortal({ onBackTerminal }: Props) {
                   onChange={(e) => setBulkCsvText(e.target.value)}
                   className="w-full px-2.5 py-1.5 rounded bg-[var(--tv-surface)] border border-[var(--tv-border)] font-mono text-[11px] text-[var(--tv-text)]"
                 />
-                <button
-                  type="button"
-                  onClick={handleBulkCsvImport}
-                  className="px-3 py-1 rounded bg-[#089981] hover:bg-[#067A67] text-white font-semibold"
-                >
-                  Import Bulk Real Roster
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleBulkCsvImport}
+                    className="px-3 py-1 rounded bg-[#089981] hover:bg-[#067A67] text-white font-semibold"
+                  >
+                    Import Bulk Real Roster
+                  </button>
+                  {issuedBatchCodes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={downloadIssuedCodesCsv}
+                      className="px-3 py-1 rounded bg-[#2962FF]/15 hover:bg-[#2962FF]/25 border border-[#2962FF]/35 text-[#2962FF] font-semibold flex items-center gap-1"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Download 1-Time Codes CSV ({issuedBatchCodes.length})
+                    </button>
+                  )}
+                </div>
               </div>
+              {issuedBatchCodes.length > 0 && (
+                <div className="lg:col-span-2 p-2.5 rounded bg-[var(--tv-surface)] border border-[#089981]/30 space-y-1">
+                  <div className="text-[11px] font-semibold text-[#089981]">
+                    Latest Issued Single-Use Login Codes (distribute at check-in; stored hashed only):
+                  </div>
+                  <div className="flex flex-wrap gap-2 max-h-24 overflow-y-auto scroller font-mono text-[11px]">
+                    {issuedBatchCodes.map((c) => (
+                      <span
+                        key={c.registration_no}
+                        className="px-2 py-0.5 rounded bg-[var(--tv-bg)] border border-[var(--tv-border)]"
+                      >
+                        {c.registration_no}: <strong className="text-[#089981]">{c.login_code}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1186,6 +1455,16 @@ export function AdminPortal({ onBackTerminal }: Props) {
                           >
                             +₹5k
                           </button>
+                          {cohort === "REAL" && (
+                            <button
+                              type="button"
+                              onClick={() => handleIssueCode(p.registration_no)}
+                              title="Issue new one-time login code"
+                              className="px-2 py-0.5 rounded bg-[#2962FF]/15 hover:bg-[#2962FF]/25 text-[#2962FF] font-mono text-[10px] font-semibold"
+                            >
+                              Code
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() =>

@@ -35,6 +35,7 @@ interface MarketStoreState {
   chartMarkers: ChartMarkerItem[];
   connectionMode: ConnectionMode;
   activeGatewayLabel: string;
+  sessionExpired: boolean;
 
   // Interactive Chart & TradingView Controls
   preferredOrderTab: PreferredOrderSide;
@@ -45,6 +46,7 @@ interface MarketStoreState {
   priceScaleMode: PriceScaleModeType;
   chartCommandNonce: number;
   chartCommand: "FIT" | "ZOOM_IN" | "ZOOM_OUT" | "RANGE_10M" | "RANGE_30M" | "RANGE_ALL" | null;
+  marketResetNonce: number;
 
   setSelectedSymbol: (symbol: string) => void;
   setTimeframeSec: (tf: TimeframeSec) => void;
@@ -63,10 +65,37 @@ interface MarketStoreState {
   applyTickPayload: (payload: any) => void;
   applyPortfolioUpdate: (portfolio: Portfolio, tx?: TransactionItem) => void;
   setFrozenStatus: (isFrozen: boolean) => void;
-  resetSession: () => void;
+  resetSession: (expired?: boolean) => void;
 }
 
 const cachedCandles = loadCandleRingCache();
+// Off-store ring buffer accumulates background tickers without copying 30x480 arrays per tick (P7)
+let candleBuffer: Record<string, CandleBar[]> = { ...cachedCandles };
+let lastCacheSaveTs = Date.now();
+
+export function flushCandleRingCache(): void {
+  lastCacheSaveTs = Date.now();
+  saveCandleRingCache(candleBuffer);
+}
+
+function appendBarInPlace(targetMap: Record<string, CandleBar[]>, sym: string, rawBar: CandleBar): boolean {
+  let arr = targetMap[sym];
+  if (!arr) {
+    arr = [];
+    targetMap[sym] = arr;
+  }
+  const bar = { ...rawBar };
+  if (arr.length > 0 && arr[arr.length - 1].time === bar.time) {
+    arr[arr.length - 1] = bar;
+    return true;
+  }
+  if (arr.length === 0 || bar.time > arr[arr.length - 1].time) {
+    arr.push(bar);
+    if (arr.length > 480) arr.shift();
+    return true;
+  }
+  return false;
+}
 
 export const useMarketStore = create<MarketStoreState>((set, get) => ({
   user: null,
@@ -88,6 +117,7 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
   chartMarkers: [],
   connectionMode: "CONNECTING",
   activeGatewayLabel: "PRIMARY",
+  sessionExpired: false,
 
   preferredOrderTab: "BUY",
   magnetCrosshair: false,
@@ -97,8 +127,16 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
   priceScaleMode: "NORMAL",
   chartCommandNonce: 0,
   chartCommand: null,
+  marketResetNonce: 0,
 
-  setSelectedSymbol: (symbol) => set({ selectedSymbol: symbol }),
+  setSelectedSymbol: (symbol) =>
+    set((s) => {
+      const buffered = candleBuffer[symbol];
+      return {
+        selectedSymbol: symbol,
+        candles: buffered ? { ...s.candles, [symbol]: buffered.slice() } : s.candles,
+      };
+    }),
   setTimeframeSec: (tf) => set({ timeframeSec: tf }),
   setPreferredOrderTab: (tab) => set({ preferredOrderTab: tab }),
   toggleMagnetCrosshair: () => set((s) => ({ magnetCrosshair: !s.magnetCrosshair })),
@@ -117,7 +155,7 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
 
   hydrateBootstrap: (payload) => {
     const stocksMap: Record<string, StockTick> = {};
-    const candlesMap: Record<string, CandleBar[]> = { ...get().candles };
+    const candlesMap: Record<string, CandleBar[]> = {};
     const order: string[] = [];
 
     for (const s of payload.stocks || []) {
@@ -125,10 +163,14 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
       stocksMap[s.symbol] = s;
       if (s.candles && s.candles.length > 0) {
         candlesMap[s.symbol] = s.candles;
+        candleBuffer[s.symbol] = s.candles.slice();
+      } else if (candleBuffer[s.symbol]) {
+        candlesMap[s.symbol] = candleBuffer[s.symbol];
       }
     }
 
-    saveCandleRingCache(candlesMap);
+    lastCacheSaveTs = Date.now();
+    saveCandleRingCache(candleBuffer);
 
     set((state) => ({
       user: payload.user,
@@ -146,36 +188,71 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
       activeHeadline: payload.active_headline ?? state.activeHeadline,
       eventFeed: payload.event_feed ?? state.eventFeed,
       chartMarkers: payload.chart_markers ?? state.chartMarkers,
+      sessionExpired: false,
       selectedSymbol: stocksMap[state.selectedSymbol] ? state.selectedSymbol : order[0] || "TMND",
     }));
   },
 
   applyTickPayload: (payload) => {
     const state = get();
-    if (!payload || !payload.stocks) return;
+    if (!payload || !Array.isArray(payload.stocks)) return;
 
-    const nextStocks = { ...state.stocks };
-    const nextCandles = { ...state.candles };
+    const isReset = payload.event === "MARKET_RESET" || Boolean(payload.reset);
+    const nextStocks = payload.stocks.length > 0 || isReset ? { ...state.stocks } : state.stocks;
+    let nextCandles = state.candles;
+    let selectedChartUpdated = false;
 
-    for (const tick of payload.stocks as StockTick[]) {
-      const prev = nextStocks[tick.symbol];
-      nextStocks[tick.symbol] = prev ? { ...prev, ...tick } : tick;
+    if (isReset) {
+      candleBuffer = {};
+      const resetCandlesMap: Record<string, CandleBar[]> = {};
+      for (const tick of payload.stocks as StockTick[]) {
+        const prev = nextStocks[tick.symbol];
+        nextStocks[tick.symbol] = prev ? { ...prev, ...tick } : tick;
+        const freshBars =
+          tick.candles && tick.candles.length > 0
+            ? tick.candles.map((b) => ({ ...b }))
+            : tick.candle
+            ? [{ ...tick.candle }]
+            : [];
+        candleBuffer[tick.symbol] = freshBars;
+        resetCandlesMap[tick.symbol] = freshBars.slice();
+      }
+      nextCandles = resetCandlesMap;
+      lastCacheSaveTs = Date.now();
+      saveCandleRingCache(candleBuffer);
+    } else {
+      for (const tick of payload.stocks as StockTick[]) {
+        const prev = nextStocks[tick.symbol];
+        nextStocks[tick.symbol] = prev ? { ...prev, ...tick } : tick;
 
-      if (tick.candle) {
-        const existing = nextCandles[tick.symbol] ? [...nextCandles[tick.symbol]] : [];
-        const bar = { ...tick.candle };
-        if (existing.length > 0 && existing[existing.length - 1].time === bar.time) {
-          existing[existing.length - 1] = bar;
-        } else if (existing.length === 0 || bar.time > existing[existing.length - 1].time) {
-          existing.push(bar);
-          if (existing.length > 480) existing.shift();
+        if (tick.candle) {
+          if (!candleBuffer[tick.symbol] && state.candles[tick.symbol]) {
+            candleBuffer[tick.symbol] = state.candles[tick.symbol].slice();
+          }
+          const changed = appendBarInPlace(candleBuffer, tick.symbol, tick.candle);
+          if (changed && tick.symbol === state.selectedSymbol) {
+            selectedChartUpdated = true;
+          }
         }
-        nextCandles[tick.symbol] = existing;
+      }
+
+      if (selectedChartUpdated) {
+        nextCandles = {
+          ...state.candles,
+          [state.selectedSymbol]: (candleBuffer[state.selectedSymbol] || []).slice(),
+        };
+      }
+
+      // P7 fix: Save to browser storage rarely (at most once every 60s)
+      const now = Date.now();
+      if (now - lastCacheSaveTs >= 60_000) {
+        lastCacheSaveTs = now;
+        saveCandleRingCache(candleBuffer);
       }
     }
 
     let nextPortfolio = state.portfolio;
-    if (nextPortfolio) {
+    if (nextPortfolio && payload.stocks.length > 0) {
       let longVal = 0;
       let shortLiab = 0;
       let shortUnrealized = 0;
@@ -216,10 +293,6 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
       };
     }
 
-    if ((payload.seq ?? 0) % 5 === 0) {
-      saveCandleRingCache(nextCandles);
-    }
-
     set({
       stocks: nextStocks,
       candles: nextCandles,
@@ -233,6 +306,7 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
       activeHeadline: payload.active_headline ?? state.activeHeadline,
       eventFeed: payload.event_feed ?? state.eventFeed,
       chartMarkers: payload.chart_markers ?? state.chartMarkers,
+      marketResetNonce: isReset ? state.marketResetNonce + 1 : state.marketResetNonce,
     });
   },
 
@@ -245,8 +319,14 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
   setFrozenStatus: (isFrozen) =>
     set((s) => (s.user ? { user: { ...s.user, is_frozen: isFrozen } } : {})),
 
-  resetSession: () => {
+  resetSession: (expired = false) => {
     localStorage.removeItem("genesis_token");
-    set({ user: null, portfolio: null, transactions: [], connectionMode: "CONNECTING" });
+    set({
+      user: null,
+      portfolio: null,
+      transactions: [],
+      connectionMode: "CONNECTING",
+      sessionExpired: expired,
+    });
   },
 }));

@@ -1,20 +1,23 @@
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
-import { apiFetch, getActiveHttpBase, getActiveWsUrl, rotateGateway } from "./gateway";
-import { useMarketStore } from "../store/useMarketStore";
+import { apiFetch, formatSignedInr, getActiveHttpBase, getActiveWsUrl, rotateGateway } from "./gateway";
+import { flushCandleRingCache, useMarketStore } from "../store/useMarketStore";
 
 export function useMarketSocket(enabled: boolean) {
   const wsRef = useRef<WebSocket | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const heartbeatRef = useRef<number | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  const openTimeoutRef = useRef<number | null>(null);
   const failedWsCountRef = useRef<number>(0);
+  const isPollingRef = useRef<boolean>(false);
 
   const hydrateBootstrap = useMarketStore((s) => s.hydrateBootstrap);
   const applyTickPayload = useMarketStore((s) => s.applyTickPayload);
   const applyPortfolioUpdate = useMarketStore((s) => s.applyPortfolioUpdate);
   const setFrozenStatus = useMarketStore((s) => s.setFrozenStatus);
   const setConnectionMode = useMarketStore((s) => s.setConnectionMode);
+  const resetSession = useMarketStore((s) => s.resetSession);
 
   useEffect(() => {
     if (!enabled) return;
@@ -25,58 +28,138 @@ export function useMarketSocket(enabled: boolean) {
       if (heartbeatRef.current) window.clearInterval(heartbeatRef.current);
       if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+      if (openTimeoutRef.current) window.clearTimeout(openTimeoutRef.current);
       heartbeatRef.current = null;
       pollTimerRef.current = null;
       reconnectTimerRef.current = null;
+      openTimeoutRef.current = null;
+    };
+
+    const handleSessionExpired = (detail?: string) => {
+      if (disposed) return;
+      disposed = true;
+      isPollingRef.current = false;
+      clearTimers();
+      if (wsRef.current) {
+        wsRef.current.onclose = null;
+        wsRef.current.close();
+      }
+      resetSession(true);
+      toast.error(detail || "Session expired — please sign in again.", { duration: 7000 });
+    };
+
+    const refreshPortfolioOnly = async () => {
+      if (disposed) return;
+      try {
+        const pf = await apiFetch<any>("/api/v1/portfolio/me");
+        if (disposed) return;
+        const prevState = useMarketStore.getState();
+        const prevTopups = prevState.portfolio?.topup_count ?? pf.topup_count;
+        const prevFrozen = prevState.user?.is_frozen ?? false;
+
+        if (typeof pf.is_frozen === "boolean") {
+          setFrozenStatus(pf.is_frozen);
+          if (pf.is_frozen && !prevFrozen) {
+            toast.error("Your trading account was frozen by Admin.", { duration: 8000 });
+          } else if (!pf.is_frozen && prevFrozen) {
+            toast.success("Your trading account has been restored by Admin.", { duration: 5000 });
+          }
+        }
+        if (typeof pf.topup_count === "number" && pf.topup_count > prevTopups) {
+          toast.success("Admin wallet top-up credited to your account!", { duration: 6000 });
+        }
+        applyPortfolioUpdate(pf);
+      } catch (err: any) {
+        if (err?.status === 401) {
+          handleSessionExpired(err?.message);
+        }
+      }
     };
 
     const startPollingFallback = () => {
       if (pollTimerRef.current || disposed) return;
+      isPollingRef.current = true;
       setConnectionMode("POLLING_FALLBACK", getActiveHttpBase() ? "STANDBY" : "PRIMARY");
       toast.warning("Firewall switched feed to HTTPS Polling fallback — market remains live.");
 
-      pollTimerRef.current = window.setInterval(async () => {
+      const pollOnce = async () => {
         if (disposed) return;
         try {
           const seq = useMarketStore.getState().seq;
-          const payload = await apiFetch<any>(`/api/v1/market/ticks?since_seq=${seq}`);
-          applyTickPayload(payload);
+          const [payload] = await Promise.all([
+            apiFetch<any>(`/api/v1/market/ticks?since_seq=${seq}`),
+            refreshPortfolioOnly(),
+          ]);
+          if (!disposed && payload) {
+            applyTickPayload(payload);
+          }
         } catch {
           // gateway rotation handled inside apiFetch
         }
-      }, 1000);
+      };
+
+      void pollOnce();
+      pollTimerRef.current = window.setInterval(() => {
+        void pollOnce();
+      }, 4000);
     };
 
     const connectWs = () => {
       if (disposed) return;
+      if (wsRef.current && (wsRef.current.readyState === WebSocket.CONNECTING || wsRef.current.readyState === WebSocket.OPEN)) {
+        return;
+      }
       const token = localStorage.getItem("genesis_token") || "";
-      const wsUrl = getActiveWsUrl(`/ws/market?token=${encodeURIComponent(token)}`);
-      setConnectionMode(failedWsCountRef.current > 0 ? "RECONNECTING" : "CONNECTING");
+      if (!token) {
+        handleSessionExpired("Missing authentication session.");
+        return;
+      }
+
+      const wsUrl = getActiveWsUrl("/ws/market");
+      if (!isPollingRef.current) {
+        setConnectionMode(failedWsCountRef.current > 0 ? "RECONNECTING" : "CONNECTING");
+      }
 
       let ws: WebSocket;
       try {
         ws = new WebSocket(wsUrl);
       } catch {
         failedWsCountRef.current += 1;
-        if (failedWsCountRef.current >= 3) startPollingFallback();
+        if (failedWsCountRef.current >= 2) startPollingFallback();
         return;
       }
 
       wsRef.current = ws;
 
+      if (openTimeoutRef.current) window.clearTimeout(openTimeoutRef.current);
+      openTimeoutRef.current = window.setTimeout(() => {
+        if (ws.readyState === WebSocket.CONNECTING) {
+          ws.close();
+        }
+      }, 4000);
+
       ws.onopen = () => {
+        if (openTimeoutRef.current) {
+          window.clearTimeout(openTimeoutRef.current);
+          openTimeoutRef.current = null;
+        }
         if (disposed) {
           ws.close();
           return;
         }
+        // Authenticate via WebSocket frame rather than URL query params (Bug 9)
+        const latestToken = localStorage.getItem("genesis_token") || "";
+        ws.send(JSON.stringify({ type: "auth", token: latestToken }));
+
         failedWsCountRef.current = 0;
+        isPollingRef.current = false;
         if (pollTimerRef.current) {
           window.clearInterval(pollTimerRef.current);
           pollTimerRef.current = null;
         }
         setConnectionMode("LIVE_WSS", "LIVE");
 
-        // 15s heartbeat keeps Fortinet DPI from reaping socket at 30s
+        // 15s heartbeat keeps Fortinet DPI from reaping socket and verifies session expiry
         if (heartbeatRef.current) window.clearInterval(heartbeatRef.current);
         heartbeatRef.current = window.setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
@@ -88,7 +171,12 @@ export function useMarketSocket(enabled: boolean) {
       ws.onmessage = (evt) => {
         try {
           const msg = JSON.parse(evt.data);
-          if (msg.type === "pong") return;
+          if (msg.type === "pong" || msg.event === "AUTH_OK") return;
+
+          if (msg.event === "AUTH_EXPIRED") {
+            handleSessionExpired(msg.detail);
+            return;
+          }
 
           if (msg.event === "CASH_TOPUP") {
             if (msg.portfolio) applyPortfolioUpdate(msg.portfolio);
@@ -105,10 +193,10 @@ export function useMarketSocket(enabled: boolean) {
 
           if (msg.event === "FORCED_LIQUIDATION") {
             toast.error(
-              `SHORT SQUEEZE LIQUIDATION: ${msg.data.qty} ${msg.data.symbol} @ ₹${msg.data.price} (P&L ₹${msg.data.pnl})`,
+              `SHORT SQUEEZE LIQUIDATION: ${msg.data.qty} ${msg.data.symbol} @ ₹${msg.data.price} (P&L ${formatSignedInr(msg.data.pnl, true)})`,
               { duration: 8000 }
             );
-            apiFetch<any>("/api/v1/bootstrap").then(hydrateBootstrap).catch(() => {});
+            void refreshPortfolioOnly();
             return;
           }
 
@@ -116,6 +204,8 @@ export function useMarketSocket(enabled: boolean) {
             toast.info(msg.active_headline, { duration: 7000 });
           } else if (msg.event === "WHALE_ALERT" || msg.event === "GLOBAL_ALERT") {
             toast.warning(msg.active_headline, { duration: 6000 });
+          } else if (msg.event === "MARKET_RESET") {
+            toast.info("Market reset to Round 0 Base levels.", { duration: 5000 });
           }
 
           applyTickPayload(msg);
@@ -124,23 +214,34 @@ export function useMarketSocket(enabled: boolean) {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (evt) => {
+        if (openTimeoutRef.current) {
+          window.clearTimeout(openTimeoutRef.current);
+          openTimeoutRef.current = null;
+        }
         if (heartbeatRef.current) {
           window.clearInterval(heartbeatRef.current);
           heartbeatRef.current = null;
         }
         if (disposed) return;
 
-        failedWsCountRef.current += 1;
-        setConnectionMode("RECONNECTING");
-
-        if (failedWsCountRef.current >= 3) {
-          rotateGateway();
-          startPollingFallback();
+        if (evt.code === 4401) {
+          handleSessionExpired("Your login session has expired. Please sign in again.");
+          return;
         }
 
-        // Jittered exponential backoff prevents thundering herd across 1,000 students
-        const baseDelay = Math.min(1000 * Math.pow(2, Math.min(failedWsCountRef.current, 4)), 10000);
+        failedWsCountRef.current += 1;
+
+        if (failedWsCountRef.current >= 2) {
+          rotateGateway();
+          startPollingFallback();
+        } else if (!isPollingRef.current) {
+          setConnectionMode("RECONNECTING");
+        }
+
+        const baseDelay = isPollingRef.current
+          ? 12000
+          : Math.min(1000 * Math.pow(2, Math.min(failedWsCountRef.current, 4)), 10000);
         const jitter = Math.random() * 1800;
         reconnectTimerRef.current = window.setTimeout(connectWs, baseDelay + jitter);
       };
@@ -151,30 +252,38 @@ export function useMarketSocket(enabled: boolean) {
     };
 
     const handleVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        flushCandleRingCache();
+        return;
+      }
       if (document.visibilityState === "visible") {
-        apiFetch<any>("/api/v1/bootstrap")
-          .then(hydrateBootstrap)
-          .catch(() => {});
+        // P2 fix: Refresh only lightweight portfolio & frozen status on tab return (never full 400KB bootstrap)
+        void refreshPortfolioOnly();
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
           connectWs();
         } else {
-          wsRef.current.send(JSON.stringify({ type: "resync" }));
+          wsRef.current.send(JSON.stringify({ type: "ping" }));
         }
       }
     };
 
+    const handlePageHide = () => flushCandleRingCache();
+
     connectWs();
     document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("pagehide", handlePageHide);
 
     return () => {
       disposed = true;
+      isPollingRef.current = false;
       document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("pagehide", handlePageHide);
       clearTimers();
       if (wsRef.current) {
         wsRef.current.onclose = null;
         wsRef.current.close();
       }
     };
-  }, [enabled, applyPortfolioUpdate, applyTickPayload, hydrateBootstrap, setConnectionMode, setFrozenStatus]);
+  }, [enabled, applyPortfolioUpdate, applyTickPayload, hydrateBootstrap, resetSession, setConnectionMode, setFrozenStatus]);
 }
 

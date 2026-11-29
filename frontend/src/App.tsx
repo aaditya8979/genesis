@@ -16,6 +16,14 @@ export default function App() {
   const [hydrating, setHydrating] = useState(route === "TERMINAL");
 
   const hydrateBootstrap = useMarketStore((s) => s.hydrateBootstrap);
+  const sessionExpired = useMarketStore((s) => s.sessionExpired);
+
+  useEffect(() => {
+    if (route === "TERMINAL" && sessionExpired) {
+      setHydrating(false);
+      setRoute("LOGIN");
+    }
+  }, [route, sessionExpired]);
 
   useEffect(() => {
     if (route !== "TERMINAL") return;

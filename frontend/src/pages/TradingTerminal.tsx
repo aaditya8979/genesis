@@ -247,9 +247,9 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
 
   return (
     <div className="min-h-[100dvh] lg:h-[100dvh] bg-[var(--tv-bg)] text-[var(--tv-text)] flex flex-col overflow-x-hidden lg:overflow-hidden">
-      {/* Top Navigation */}
-      <header className="h-11 bg-[var(--tv-surface)] border-b border-[var(--tv-border)] px-3 lg:px-4 flex items-center justify-between gap-3 shrink-0 overflow-x-auto scroller">
-        <div className="flex items-center gap-2.5 lg:gap-3 shrink-0">
+      {/* Top Navigation (responsive two-row wrap on mobile so Cash & Sign Out never clip off screen) */}
+      <header className="bg-[var(--tv-surface)] border-b border-[var(--tv-border)] px-3 lg:px-4 py-1.5 lg:py-0 lg:h-11 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 shrink-0">
+        <div className="flex items-center gap-2 lg:gap-3 shrink-0 order-1">
           {/* Brand */}
           <div className="flex items-center gap-2">
             <div className="w-6 h-6 rounded-md bg-[var(--tv-elevated)] border border-[var(--tv-border)] flex items-center justify-center text-[#5689E8]">
@@ -263,12 +263,14 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
             </span>
           </div>
 
-          <div className="h-4 w-px bg-[var(--tv-border)]" />
+          <div className="hidden lg:block h-4 w-px bg-[var(--tv-border)]" />
+        </div>
 
-          {/* Primary Navigation */}
+        {/* Navigation + Timeframes (wraps to compact second strip on narrow mobile, inline on lg+) */}
+        <div className="flex items-center gap-2 lg:gap-3 w-full lg:w-auto lg:flex-1 order-3 lg:order-2 overflow-x-auto scroller">
           <nav
             aria-label="Primary sections"
-            className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-xs font-medium"
+            className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-xs font-medium shrink-0"
           >
             <button
               type="button"
@@ -301,9 +303,8 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
             </button>
           </nav>
 
-          {/* Timeframes (Terminal view only) */}
           {subView === "FLOOR" && (
-            <div className="flex items-center gap-0.5 pl-2.5 border-l border-[var(--tv-border)]">
+            <div className="flex items-center gap-0.5 pl-2.5 border-l border-[var(--tv-border)] shrink-0">
               {TIMEFRAMES.map((tf) => {
                 const active = timeframeSec === tf.sec;
                 return (
@@ -333,23 +334,23 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
           </span>
         </div>
 
-        {/* Account Balances + Status + Actions */}
-        <div className="flex items-center gap-2.5 lg:gap-3 text-xs shrink-0">
-          <div className="flex items-center gap-3">
+        {/* Account Balances (Cash & Sign Out ALWAYS visible on screen including mobile) + Status + Actions */}
+        <div className="flex items-center gap-2 lg:gap-3 text-xs shrink-0 order-2 lg:order-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             <div
               title="Available free cash for buying or short collateral"
-              className="hidden sm:flex items-center gap-1.5"
+              className="flex items-center gap-1"
             >
-              <Wallet className="w-3.5 h-3.5 text-[var(--tv-muted)]" strokeWidth={1.75} />
-              <span className="text-[11px] text-[var(--tv-muted)]">Cash</span>
-              <span className="font-mono font-semibold text-[var(--tv-text)] tabular-nums">
-                ₹{cashBalance.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              <Wallet className="w-3.5 h-3.5 text-[var(--tv-muted)] hidden sm:inline" strokeWidth={1.75} />
+              <span className="text-[10px] sm:text-[11px] text-[var(--tv-muted)]">Cash</span>
+              <span className="font-mono text-[11px] sm:text-xs font-semibold text-[var(--tv-text)] tabular-nums">
+                ₹{cashBalance.toLocaleString("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
               </span>
             </div>
 
             <div
               title="Total Net Worth (Cash + Long Equity + Short Escrow + Unrealized P&L)"
-              className="flex items-baseline gap-1.5"
+              className="hidden sm:flex items-baseline gap-1.5"
             >
               <span className="text-[11px] text-[var(--tv-muted)] hidden md:inline">Equity</span>
               <span className="font-mono font-semibold text-[var(--tv-text)] tabular-nums">
@@ -374,10 +375,10 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
                 connectionMode === "LIVE_WSS"
                   ? "Connected via live WebSocket market stream"
                   : connectionMode === "POLLING_FALLBACK"
-                  ? "Using 1s HTTPS polling fallback"
+                  ? "Using 4s HTTPS polling fallback"
                   : "Connecting to exchange floor"
               }
-              className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold flex items-center gap-1 ${
+              className={`px-1.5 sm:px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold flex items-center gap-1 ${
                 connectionMode === "LIVE_WSS"
                   ? "bg-[#12A88F]/10 text-[#12A88F] border-[#12A88F]/25"
                   : connectionMode === "POLLING_FALLBACK"
@@ -420,7 +421,7 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
               onClick={onGoAdmin}
               title="Admin Command Desk"
               aria-label="Open Admin Command Desk"
-              className="p-1.5 rounded-md hover:bg-[var(--tv-elevated)] text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
+              className="hidden sm:inline-flex p-1.5 rounded-md hover:bg-[var(--tv-elevated)] text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
             >
               <ShieldCheck className="w-4 h-4" strokeWidth={1.75} />
             </button>
@@ -606,9 +607,9 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
             </button>
           </nav>
 
-          {/* Center Stage: Adaptive Candlestick Chart + Positions/Order History */}
-          <div className="flex flex-col min-w-0 min-h-0">
-            <div className="flex-1 min-h-[320px] lg:min-h-[240px] min-w-0">
+          {/* Center Stage: Adaptive Candlestick Chart + Positions/Order History (on mobile flattened so Order Ticket sits right under Chart) */}
+          <div className="contents lg:flex lg:flex-col min-w-0 min-h-0">
+            <div className="order-1 lg:order-none h-[260px] sm:h-[320px] lg:h-auto lg:flex-1 lg:min-h-[240px] min-w-0">
               <CandlestickChart />
             </div>
             <HoldingsBlotter />
@@ -647,12 +648,12 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
             </span>
           </div>
 
-          {/* Right Workspace: Responsive Watchlist + Order Ticket */}
-          <aside className="border-t lg:border-t-0 grid grid-cols-1 md:grid-cols-2 lg:flex lg:flex-col min-w-0 min-h-0 bg-[var(--tv-surface)] lg:overflow-hidden">
-            <div className="min-h-[240px] max-h-[340px] lg:max-h-none lg:flex-1 lg:min-h-[150px] min-w-0 overflow-hidden">
+          {/* Right Workspace: Responsive Watchlist + Order Ticket (on mobile Order Ticket sits right under Chart above Watchlist) */}
+          <aside className="contents lg:flex lg:flex-col min-w-0 min-h-0 bg-[var(--tv-surface)] lg:overflow-hidden">
+            <div className="order-3 lg:order-none border-t lg:border-t-0 min-h-[240px] max-h-[340px] lg:max-h-none lg:flex-1 lg:min-h-[150px] min-w-0 overflow-hidden">
               <WatchlistSidebar />
             </div>
-            <div className="min-w-0 lg:shrink-0 lg:max-h-[calc(100%-150px)] lg:flex lg:flex-col lg:min-h-0">
+            <div className="order-2 lg:order-none min-w-0 lg:shrink-0 lg:max-h-[calc(100%-150px)] lg:flex lg:flex-col lg:min-h-0">
               <ExecutionDock />
             </div>
           </aside>

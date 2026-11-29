@@ -1,6 +1,7 @@
 """GENESIS 2026 Multi-Tier Backup, Warm-Standby Sync & Supabase Cloud Vault Manager."""
 
 import asyncio
+from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -14,14 +15,14 @@ from typing import Any
 
 import asyncpg
 import httpx
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db import AsyncSessionLocal
 from app.market_engine import market_engine
 from app.models import AdminAuditLog, Holding, MarketSettings, Stock, Transaction, User, Wallet
-from app.trading import d2
+from app.trading import bump_ledger_version, d2, get_ledger_version
 from app.ws_manager import dumps_json
 
 settings = get_settings()
@@ -30,6 +31,28 @@ logger = logging.getLogger("genesis.backup")
 _backup_trigger_event = asyncio.Event()
 _force_checkpoint_flag = False
 _last_checkpoint_ts = 0.0
+_last_backed_up_ledger_version = -1
+_last_backed_up_seq = -1
+_cached_tx_rows: deque[dict[str, Any]] = deque(maxlen=10000)
+_cached_tx_ids: set[str] = set()
+_last_tx_watermark: datetime | None = None
+
+
+def invalidate_backup_cache() -> None:
+    global _last_backed_up_ledger_version, _last_backed_up_seq, _last_tx_watermark
+    _last_backed_up_ledger_version = -1
+    _last_backed_up_seq = -1
+    _last_tx_watermark = None
+    _cached_tx_rows.clear()
+    _cached_tx_ids.clear()
+
+
+class SnapshotValidationError(ValueError):
+    """Raised when an uploaded snapshot payload fails structural or integrity validation."""
+
+
+class SnapshotConflictError(ValueError):
+    """Raised when restoring a snapshot would unexpectedly downgrade newer state without confirmation."""
 
 
 @dataclass
@@ -108,15 +131,58 @@ def _parse_iso_dt(value: str | None) -> datetime:
         return datetime.now(timezone.utc)
 
 
-async def build_full_snapshot(db: AsyncSession) -> dict[str, Any]:
-    """Export complete authoritative ledger (users, wallets, holdings, transactions) + RAM candles."""
+def _serialize_tx(t: Transaction) -> dict[str, Any]:
+    return {
+        "id": t.id,
+        "client_order_id": t.client_order_id,
+        "user_id": t.user_id,
+        "stock_id": t.stock_id,
+        "symbol": t.symbol,
+        "action": t.action,
+        "quantity": t.quantity,
+        "execution_price": str(t.execution_price),
+        "total_amount": str(t.total_amount),
+        "realized_pnl": str(t.realized_pnl),
+        "created_at": t.created_at.isoformat() if t.created_at else _utc_iso(),
+    }
+
+
+async def build_full_snapshot(db: AsyncSession, incremental_tx: bool = True) -> dict[str, Any]:
+    """Export authoritative ledger (users, wallets, holdings, incremental transactions) + RAM candles."""
+    global _last_tx_watermark
     users_res = await db.execute(select(User))
     wallets_res = await db.execute(select(Wallet))
     holdings_res = await db.execute(select(Holding))
-    tx_res = await db.execute(
-        select(Transaction).order_by(desc(Transaction.created_at)).limit(10000)
-    )
-    tx_rows = list(reversed(tx_res.scalars().all()))
+
+    if not incremental_tx or _last_tx_watermark is None:
+        _cached_tx_rows.clear()
+        _cached_tx_ids.clear()
+        tx_res = await db.execute(
+            select(Transaction).order_by(desc(Transaction.created_at)).limit(10000)
+        )
+        rows = list(reversed(tx_res.scalars().all()))
+        for t in rows:
+            if t.id not in _cached_tx_ids:
+                _cached_tx_rows.append(_serialize_tx(t))
+                _cached_tx_ids.add(t.id)
+        if rows and rows[-1].created_at:
+            _last_tx_watermark = rows[-1].created_at
+    else:
+        tx_res = await db.execute(
+            select(Transaction)
+            .where(Transaction.created_at >= _last_tx_watermark)
+            .order_by(Transaction.created_at)
+        )
+        new_rows = tx_res.scalars().all()
+        for t in new_rows:
+            if t.id not in _cached_tx_ids:
+                if len(_cached_tx_rows) == _cached_tx_rows.maxlen and _cached_tx_rows:
+                    evicted = _cached_tx_rows[0]
+                    _cached_tx_ids.discard(evicted["id"])
+                _cached_tx_rows.append(_serialize_tx(t))
+                _cached_tx_ids.add(t.id)
+        if new_rows and new_rows[-1].created_at:
+            _last_tx_watermark = new_rows[-1].created_at
 
     return {
         "schema_version": 2,
@@ -133,6 +199,8 @@ async def build_full_snapshot(db: AsyncSession) -> dict[str, Any]:
                 "cohort": getattr(u, "cohort", "REAL") or "REAL",
                 "status": u.status,
                 "is_frozen": u.is_frozen,
+                "login_code_hash": getattr(u, "login_code_hash", None),
+                "login_code_issued_at": u.login_code_issued_at.isoformat() if getattr(u, "login_code_issued_at", None) else None,
             }
             for u in users_res.scalars().all()
         ],
@@ -156,30 +224,183 @@ async def build_full_snapshot(db: AsyncSession) -> dict[str, Any]:
                 "position_type": h.position_type,
                 "quantity": h.quantity,
                 "avg_entry_price": str(h.avg_entry_price),
+                "locked_collateral": str(getattr(h, "locked_collateral", Decimal("0.00")) or Decimal("0.00")),
             }
             for h in holdings_res.scalars().all()
         ],
-        "transactions": [
-            {
-                "id": t.id,
-                "client_order_id": t.client_order_id,
-                "user_id": t.user_id,
-                "stock_id": t.stock_id,
-                "symbol": t.symbol,
-                "action": t.action,
-                "quantity": t.quantity,
-                "execution_price": str(t.execution_price),
-                "total_amount": str(t.total_amount),
-                "realized_pnl": str(t.realized_pnl),
-                "created_at": t.created_at.isoformat() if t.created_at else _utc_iso(),
-            }
-            for t in tx_rows
-        ],
+        "transactions": list(_cached_tx_rows),
     }
 
 
-async def apply_snapshot_restore(db: AsyncSession, snap: dict[str, Any]) -> dict[str, Any]:
-    """Idempotently hydrate RAM engine + Postgres ledger from any snapshot payload."""
+def validate_snapshot_payload(snap: Any) -> None:
+    """Strictly validate schema v2 snapshot before any DB state is touched."""
+    if not isinstance(snap, dict):
+        raise SnapshotValidationError("Snapshot payload must be a JSON object.")
+    if snap.get("schema_version") != 2:
+        raise SnapshotValidationError(f"Unsupported or missing schema_version (expected 2, got {snap.get('schema_version')!r}).")
+
+    seq = snap.get("seq")
+    if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
+        raise SnapshotValidationError("Snapshot 'seq' must be a non-negative integer.")
+
+    exported_at = snap.get("exported_at")
+    if not isinstance(exported_at, str) or not exported_at.strip():
+        raise SnapshotValidationError("Snapshot missing valid 'exported_at' timestamp.")
+    try:
+        datetime.fromisoformat(exported_at)
+    except Exception as exc:
+        raise SnapshotValidationError("Snapshot 'exported_at' is not a valid ISO timestamp.") from exc
+
+    market_runtime = snap.get("market_runtime")
+    if not isinstance(market_runtime, dict) or not isinstance(market_runtime.get("stocks"), dict):
+        raise SnapshotValidationError("Snapshot missing valid 'market_runtime.stocks' section.")
+
+    users = snap.get("users")
+    wallets = snap.get("wallets")
+    holdings = snap.get("holdings")
+    transactions = snap.get("transactions")
+    if not all(isinstance(x, list) for x in (users, wallets, holdings, transactions)):
+        raise SnapshotValidationError("Snapshot must contain list fields: 'users', 'wallets', 'holdings', 'transactions'.")
+    if len(users) == 0:
+        raise SnapshotValidationError("Snapshot contains zero users; refusing empty/corrupted restore.")
+
+    valid_user_ids: set[str] = set()
+    for idx, u in enumerate(users):
+        if not isinstance(u, dict):
+            raise SnapshotValidationError(f"Invalid user entry at index {idx}.")
+        uid = u.get("id")
+        email = u.get("email")
+        reg = u.get("registration_no")
+        role = u.get("role", "PARTICIPANT")
+        if not isinstance(uid, str) or not uid.strip():
+            raise SnapshotValidationError(f"User at index {idx} missing valid 'id'.")
+        if not isinstance(email, str) or "@" not in email:
+            raise SnapshotValidationError(f"User at index {idx} missing valid 'email'.")
+        if not isinstance(reg, str) or not reg.strip():
+            raise SnapshotValidationError(f"User at index {idx} missing valid 'registration_no'.")
+        if role != "PARTICIPANT":
+            raise SnapshotValidationError(f"Unauthorized user role {role!r} inside snapshot at index {idx}.")
+        valid_user_ids.add(uid)
+
+    for idx, w in enumerate(wallets):
+        if not isinstance(w, dict):
+            raise SnapshotValidationError(f"Invalid wallet entry at index {idx}.")
+        if w.get("user_id") not in valid_user_ids:
+            raise SnapshotValidationError(f"Wallet at index {idx} references unknown user_id.")
+        try:
+            cash = Decimal(str(w["cash_balance"]))
+            collat = Decimal(str(w["collateral_locked"]))
+            credited = Decimal(str(w["total_credited"]))
+            topups = int(w["topup_count"])
+        except Exception as exc:
+            raise SnapshotValidationError(f"Wallet at index {idx} has malformed balance fields.") from exc
+        if cash < 0 or collat < 0 or credited < 0 or topups < 0:
+            raise SnapshotValidationError(f"Wallet at index {idx} has negative values.")
+
+    for idx, h in enumerate(holdings):
+        if not isinstance(h, dict):
+            raise SnapshotValidationError(f"Invalid holding entry at index {idx}.")
+        if h.get("user_id") not in valid_user_ids:
+            raise SnapshotValidationError(f"Holding at index {idx} references unknown user_id.")
+        pos_type = h.get("position_type")
+        if pos_type not in ("LONG", "SHORT"):
+            raise SnapshotValidationError(f"Holding at index {idx} has invalid position_type {pos_type!r}.")
+        sym = h.get("symbol")
+        if not isinstance(sym, str) or not sym.strip():
+            raise SnapshotValidationError(f"Holding at index {idx} missing valid symbol.")
+        try:
+            qty = int(h["quantity"])
+            avg_p = Decimal(str(h["avg_entry_price"]))
+        except Exception as exc:
+            raise SnapshotValidationError(f"Holding at index {idx} has malformed quantity/price.") from exc
+        if qty <= 0 or avg_p <= 0:
+            raise SnapshotValidationError(f"Holding at index {idx} must have positive quantity and entry price.")
+
+    for idx, t in enumerate(transactions):
+        if not isinstance(t, dict):
+            raise SnapshotValidationError(f"Invalid transaction entry at index {idx}.")
+        if not isinstance(t.get("client_order_id"), str) or not t.get("client_order_id"):
+            raise SnapshotValidationError(f"Transaction at index {idx} missing client_order_id.")
+        if t.get("user_id") not in valid_user_ids:
+            raise SnapshotValidationError(f"Transaction at index {idx} references unknown user_id.")
+        if t.get("action") not in ("BUY", "SELL", "SHORT", "COVER", "LIQUIDATE"):
+            raise SnapshotValidationError(f"Transaction at index {idx} has invalid action.")
+
+
+async def write_pre_restore_backup(db: AsyncSession) -> Path | None:
+    """Save an emergency snapshot of live DB + RAM before applying any restore."""
+    users_count = (await db.execute(select(func.count()).select_from(User))).scalar_one()
+    if users_count == 0:
+        return None
+    snap = await build_full_snapshot(db, incremental_tx=False)
+    backup_dir = Path(settings.BACKUP_DIR)
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    target = backup_dir / f"pre_restore_{stamp}.json"
+    tmp = backup_dir / f"pre_restore_{stamp}.json.tmp"
+    tmp.write_bytes(dumps_json(snap).encode("utf-8"))
+    os.replace(tmp, target)
+    return target
+
+
+async def check_snapshot_downgrade(db: AsyncSession, snap: dict[str, Any]) -> dict[str, Any] | None:
+    """Detect whether restoring this snapshot is older than current live state."""
+    snap_seq = int(snap.get("seq", 0))
+    snap_dt = _parse_iso_dt(snap.get("exported_at"))
+
+    latest_tx_dt = (await db.execute(select(func.max(Transaction.created_at)))).scalar_one_or_none()
+    if latest_tx_dt is not None:
+        if latest_tx_dt.tzinfo is None:
+            latest_tx_dt = latest_tx_dt.replace(tzinfo=timezone.utc)
+    newer_tx_count = 0
+    if latest_tx_dt is not None and latest_tx_dt > snap_dt:
+        newer_tx_count = (
+            await db.execute(select(func.count()).select_from(Transaction).where(Transaction.created_at > snap_dt))
+        ).scalar_one()
+
+    snap_regs = {str(u.get("registration_no", "")).strip().upper() for u in snap.get("users", [])}
+    db_real_regs = {
+        r[0].strip().upper()
+        for r in (await db.execute(select(User.registration_no).where(User.cohort == "REAL"))).fetchall()
+    }
+    missing_real = len(db_real_regs - snap_regs)
+
+    # Seq check only applies when live engine has progressed meaningfully past the snapshot
+    seq_older = snap_seq < market_engine.seq and (newer_tx_count > 0 or missing_real > 0 or (market_engine.seq - snap_seq) > 5)
+
+    if newer_tx_count > 0 or missing_real > 0 or seq_older:
+        return {
+            "snap_seq": snap_seq,
+            "current_seq": market_engine.seq,
+            "newer_tx_count": newer_tx_count,
+            "missing_real_users": missing_real,
+            "snap_exported_at": snap.get("exported_at"),
+        }
+    return None
+
+
+async def apply_snapshot_restore(
+    db: AsyncSession,
+    snap: dict[str, Any],
+    *,
+    allow_downgrade: bool = True,
+    backup_first: bool = True,
+) -> dict[str, Any]:
+    """Validate, optionally guard against older backups, back up live state, then atomically hydrate."""
+    validate_snapshot_payload(snap)
+
+    if not allow_downgrade:
+        conflict = await check_snapshot_downgrade(db, snap)
+        if conflict is not None:
+            raise SnapshotConflictError(
+                f"Snapshot (seq #{conflict['snap_seq']}) is older than current live state "
+                f"(seq #{conflict['current_seq']}, {conflict['newer_tx_count']} newer trades, "
+                f"{conflict['missing_real_users']} newer real students). Confirm override to restore."
+            )
+
+    if backup_first:
+        await write_pre_restore_backup(db)
+
     if "market_runtime" in snap:
         market_engine.restore_runtime_state(snap["market_runtime"])
 
@@ -197,6 +418,7 @@ async def apply_snapshot_restore(db: AsyncSession, snap: dict[str, Any]) -> dict
     by_reg = {u.registration_no.upper(): u for u in all_existing_users}
     by_email = {u.email.lower(): u for u in all_existing_users}
     user_id_map: dict[str, str] = {}
+    restored_user_ids: set[str] = set()
 
     for udata in snap.get("users", []):
         old_id = udata["id"]
@@ -206,27 +428,34 @@ async def apply_snapshot_restore(db: AsyncSession, snap: dict[str, Any]) -> dict
         if target is not None:
             target.is_frozen = bool(udata.get("is_frozen", False))
             target.status = udata.get("status", "APPROVED")
+            target.role = "PARTICIPANT"
             if udata.get("full_name"):
                 target.full_name = udata["full_name"]
             if "cohort" in udata:
                 target.cohort = udata["cohort"]
+            if "login_code_hash" in udata:
+                target.login_code_hash = udata["login_code_hash"]
             user_id_map[old_id] = target.id
+            restored_user_ids.add(target.id)
         else:
             new_u = User(
                 id=old_id,
                 email=email_key,
                 registration_no=reg_key,
                 full_name=udata.get("full_name", ""),
-                role=udata.get("role", "PARTICIPANT"),
+                role="PARTICIPANT",
                 cohort=udata.get("cohort", "REAL"),
                 status=udata.get("status", "APPROVED"),
                 is_frozen=bool(udata.get("is_frozen", False)),
+                login_code_hash=udata.get("login_code_hash"),
+                login_code_issued_at=_parse_iso_dt(udata["login_code_issued_at"]) if udata.get("login_code_issued_at") else None,
             )
             db.add(new_u)
             by_id[old_id] = new_u
             by_reg[reg_key] = new_u
             by_email[email_key] = new_u
             user_id_map[old_id] = old_id
+            restored_user_ids.add(old_id)
 
     await db.flush()
 
@@ -234,6 +463,7 @@ async def apply_snapshot_restore(db: AsyncSession, snap: dict[str, Any]) -> dict
     existing_wallets = {w.user_id: w for w in existing_wallets_res.scalars().all()}
     for wdata in snap.get("wallets", []):
         mapped_uid = user_id_map.get(wdata["user_id"], wdata["user_id"])
+        restored_user_ids.add(mapped_uid)
         if mapped_uid in existing_wallets:
             w = existing_wallets[mapped_uid]
             w.cash_balance = Decimal(wdata["cash_balance"])
@@ -252,11 +482,14 @@ async def apply_snapshot_restore(db: AsyncSession, snap: dict[str, Any]) -> dict
             db.add(w)
             existing_wallets[mapped_uid] = w
 
-    # Replace holdings atomically
-    existing_holdings_res = await db.execute(select(Holding))
-    for eh in existing_holdings_res.scalars().all():
-        await db.delete(eh)
-    await db.flush()
+    # Replace holdings ONLY for users covered by the snapshot so newer students never lose shares without losing charges (Bug 5 fix)
+    if restored_user_ids:
+        existing_holdings_res = await db.execute(
+            select(Holding).where(Holding.user_id.in_(restored_user_ids))
+        )
+        for eh in existing_holdings_res.scalars().all():
+            await db.delete(eh)
+        await db.flush()
 
     for hdata in snap.get("holdings", []):
         sym = hdata["symbol"]
@@ -270,24 +503,25 @@ async def apply_snapshot_restore(db: AsyncSession, snap: dict[str, Any]) -> dict
             position_type=hdata["position_type"],
             quantity=int(hdata["quantity"]),
             avg_entry_price=Decimal(hdata["avg_entry_price"]),
+            locked_collateral=Decimal(hdata.get("locked_collateral", "0.00")),
         ))
 
-    # Merge missing transactions idempotently by client_order_id
+    # Merge missing transactions idempotently by (user_id, client_order_id) and tx.id
     restored_tx_count = 0
     if snap.get("transactions"):
-        existing_coid_res = await db.execute(select(Transaction.client_order_id))
-        existing_coids = {row[0] for row in existing_coid_res.fetchall()}
+        existing_coid_res = await db.execute(select(Transaction.user_id, Transaction.client_order_id))
+        existing_user_coids = {(row[0], row[1]) for row in existing_coid_res.fetchall()}
         existing_txid_res = await db.execute(select(Transaction.id))
         existing_txids = {row[0] for row in existing_txid_res.fetchall()}
 
         for tdata in snap["transactions"]:
             coid = tdata["client_order_id"]
             tid = tdata["id"]
-            if coid in existing_coids or tid in existing_txids:
+            mapped_uid = user_id_map.get(tdata["user_id"], tdata["user_id"])
+            if (mapped_uid, coid) in existing_user_coids or tid in existing_txids:
                 continue
             sym = tdata["symbol"]
             mapped_stock_id = stock_by_sym[sym].id if sym in stock_by_sym else tdata["stock_id"]
-            mapped_uid = user_id_map.get(tdata["user_id"], tdata["user_id"])
             db.add(Transaction(
                 id=tid,
                 client_order_id=coid,
@@ -301,7 +535,7 @@ async def apply_snapshot_restore(db: AsyncSession, snap: dict[str, Any]) -> dict
                 realized_pnl=Decimal(tdata.get("realized_pnl", "0.00")),
                 created_at=_parse_iso_dt(tdata.get("created_at")),
             ))
-            existing_coids.add(coid)
+            existing_user_coids.add((mapped_uid, coid))
             existing_txids.add(tid)
             restored_tx_count += 1
 
@@ -320,6 +554,8 @@ async def apply_snapshot_restore(db: AsyncSession, snap: dict[str, Any]) -> dict
         details=f"Restored seq={market_engine.seq}, users={len(snap.get('users', []))}, tx={restored_tx_count}",
     ))
     await db.commit()
+    invalidate_backup_cache()
+    bump_ledger_version()
     return {
         "restored_users": len(snap.get("users", [])),
         "restored_holdings": len(snap.get("holdings", [])),
@@ -573,7 +809,7 @@ async def push_snapshot_to_standby(snapshot: dict[str, Any]) -> bool:
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.post(
-                f"{settings.STANDBY_SYNC_URL.strip().rstrip('/')}/api/v1/system/restore",
+                f"{settings.STANDBY_SYNC_URL.strip().rstrip('/')}/api/v1/system/restore?confirm=true",
                 content=dumps_json(snapshot).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
@@ -612,11 +848,28 @@ async def pull_snapshot_from_primary() -> dict[str, Any] | None:
         return None
 
 
-async def execute_full_backup_cycle(save_checkpoint: bool = False) -> dict[str, Any]:
-    """Capture authoritative snapshot and dispatch cleanly across Local + Standby + Supabase."""
-    global _last_checkpoint_ts
+async def execute_full_backup_cycle(save_checkpoint: bool = False, force: bool = False) -> dict[str, Any]:
+    """Capture snapshot and dispatch across Local + Standby + Supabase only when changes exist."""
+    global _last_checkpoint_ts, _last_backed_up_ledger_version, _last_backed_up_seq
     now = time.time()
-    do_ckpt = save_checkpoint or (now - _last_checkpoint_ts >= 60.0)
+    cur_ledger_ver = get_ledger_version()
+    do_ckpt = save_checkpoint or (now - _last_checkpoint_ts >= 120.0)
+
+    # P4 fix: Skip redundant DB export and remote uploads if neither ledger nor checkpoint changed
+    if not force and not do_ckpt and cur_ledger_ver == _last_backed_up_ledger_version:
+        return {
+            "skipped": True,
+            "seq": market_engine.seq,
+            "reason": "no_ledger_changes",
+        }
+
+    if not force and cur_ledger_ver == _last_backed_up_ledger_version and market_engine.seq == _last_backed_up_seq:
+        return {
+            "skipped": True,
+            "seq": market_engine.seq,
+            "reason": "unchanged",
+        }
+
     if do_ckpt:
         _last_checkpoint_ts = now
 
@@ -627,24 +880,34 @@ async def execute_full_backup_cycle(save_checkpoint: bool = False) -> dict[str, 
                 srow.current_price = d2(market_engine.stocks[srow.symbol].current_price)
                 srow.anchor_price = d2(market_engine.stocks[srow.symbol].anchor_price)
         await db.commit()
-        snapshot = await build_full_snapshot(db)
+        snapshot = await build_full_snapshot(db, incremental_tx=True)
+
+    _last_backed_up_ledger_version = cur_ledger_ver
+    _last_backed_up_seq = snapshot["seq"]
 
     write_local_snapshot(snapshot, save_checkpoint=do_ckpt)
 
-    # Fire Tier-2 (Warm Standby) and Tier-3 (Supabase Vault) concurrently without blocking trades
-    results = await asyncio.gather(
-        push_snapshot_to_standby(snapshot),
-        push_snapshot_to_supabase(snapshot, save_rolling_slot=do_ckpt),
-        return_exceptions=True,
-    )
+    # Push remote mirrors only when ledger mutated or forced/checkpointed
+    if force or do_ckpt or cur_ledger_ver >= 0:
+        results = await asyncio.gather(
+            push_snapshot_to_standby(snapshot),
+            push_snapshot_to_supabase(snapshot, save_rolling_slot=do_ckpt),
+            return_exceptions=True,
+        )
+        standby_ok = results[0] is True
+        supa_ok = results[1] is True
+    else:
+        standby_ok = False
+        supa_ok = False
+
     return {
         "seq": snapshot["seq"],
         "exported_at": snapshot["exported_at"],
         "users": len(snapshot["users"]),
         "holdings": len(snapshot["holdings"]),
         "transactions": len(snapshot["transactions"]),
-        "standby_synced": results[0] is True,
-        "supabase_synced": results[1] is True,
+        "standby_synced": standby_ok,
+        "supabase_synced": supa_ok,
     }
 
 
@@ -674,12 +937,20 @@ async def startup_auto_recover() -> dict[str, Any] | None:
     if isinstance(remote_results[1], dict):
         candidates.append(("SUPABASE_VAULT", remote_results[1]))
 
-    if not candidates:
+    valid_candidates: list[tuple[str, dict[str, Any]]] = []
+    for src, cand in candidates:
+        try:
+            validate_snapshot_payload(cand)
+            valid_candidates.append((src, cand))
+        except Exception as exc:
+            logger.warning("Ignoring invalid auto-recovery snapshot from %s: %s", src, exc)
+
+    if not valid_candidates:
         return None
 
     # Pick snapshot with highest sequence number (and non-trivial state)
     best_source, best_snap = max(
-        candidates,
+        valid_candidates,
         key=lambda item: (int(item[1].get("seq", 0)), len(item[1].get("users", []))),
     )
     best_seq = int(best_snap.get("seq", 0))
@@ -688,7 +959,7 @@ async def startup_auto_recover() -> dict[str, Any] | None:
     # Case 1: Fresh/wiped DB with zero real participants -> full DB + RAM disaster recovery
     if real_count == 0 and (best_real > 0 or best_seq > 5):
         async with AsyncSessionLocal() as db:
-            res = await apply_snapshot_restore(db, best_snap)
+            res = await apply_snapshot_restore(db, best_snap, allow_downgrade=True, backup_first=False)
         logger.info("AUTO-RECOVERED wiped/fresh DB from %s (seq=%s, users=%s)", best_source, best_seq, res["restored_users"])
         return {"source": best_source, "mode": "FULL_RECOVERY", **res}
 
@@ -707,10 +978,11 @@ async def snapshot_exporter_loop() -> None:
     Path(settings.BACKUP_DIR).mkdir(parents=True, exist_ok=True)
     while True:
         try:
+            interval = max(10.0, settings.SNAPSHOT_INTERVAL_SECONDS)
             try:
                 await asyncio.wait_for(
                     _backup_trigger_event.wait(),
-                    timeout=max(2.0, settings.SNAPSHOT_INTERVAL_SECONDS),
+                    timeout=interval,
                 )
             except asyncio.TimeoutError:
                 pass
@@ -722,11 +994,11 @@ async def snapshot_exporter_loop() -> None:
                 snap = await pull_snapshot_from_primary()
                 if snap and int(snap.get("seq", 0)) > market_engine.seq:
                     async with AsyncSessionLocal() as db:
-                        await apply_snapshot_restore(db, snap)
+                        await apply_snapshot_restore(db, snap, allow_downgrade=False, backup_first=True)
                     write_local_snapshot(snap, save_checkpoint=False)
                 continue
 
-            await execute_full_backup_cycle(save_checkpoint=ckpt)
+            await execute_full_backup_cycle(save_checkpoint=ckpt, force=ckpt)
         except asyncio.CancelledError:
             break
         except Exception as exc:
