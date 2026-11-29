@@ -67,6 +67,34 @@ const ACTION_META: Record<
   },
 };
 
+const PRICE_FLOOR = 10.0;
+const HALF_SPREAD_PCT = 0.0025;
+
+function round2(val: number): number {
+  return Math.round((val + Number.EPSILON) * 100) / 100;
+}
+
+function estimateExecutionPrice(
+  midPrice: number,
+  qty: number,
+  side: PreferredOrderSide,
+  liquidityDepth = 5000
+): number {
+  if (!Number.isFinite(midPrice) || midPrice <= 0) return 0;
+  const mid = round2(midPrice);
+  const depth = Math.max(1, liquidityDepth) * 3.5;
+  const impactPct = Math.min(0.25, Math.max(0, qty) / depth);
+  let execPrice: number;
+  if (side === "BUY" || side === "COVER") {
+    const raw = round2(mid * (1 + impactPct) * (1 + HALF_SPREAD_PCT));
+    execPrice = Math.max(raw, round2(mid + 0.01));
+  } else {
+    const raw = round2(mid * (1 - impactPct) * (1 - HALF_SPREAD_PCT));
+    execPrice = mid > PRICE_FLOOR ? Math.min(raw, round2(mid - 0.01)) : PRICE_FLOOR;
+  }
+  return Math.max(PRICE_FLOOR, execPrice);
+}
+
 export function ExecutionDock() {
   const preferredOrderTab = useMarketStore((s) => s.preferredOrderTab);
   const [tab, setTab] = useState<PreferredOrderSide>(preferredOrderTab);
@@ -111,10 +139,16 @@ export function ExecutionDock() {
   const validQty = Number.isFinite(parsedQty) && parsedQty >= 1 && parsedQty <= 40;
   const qty = Number.isFinite(parsedQty) && parsedQty > 0 ? Math.min(40, parsedQty) : 0;
 
-  const orderValue = Number((qty * price).toFixed(2));
+  const liquidityDepth = stock?.liquidity_depth ?? 5000;
+  const estFillPrice = useMemo(
+    () => estimateExecutionPrice(price, Math.max(1, qty), tab, liquidityDepth),
+    [price, qty, tab, liquidityDepth]
+  );
+
+  const orderValue = Number((qty * estFillPrice).toFixed(2));
   const cash = portfolio?.cash_balance ?? 0;
   const netWorth = Math.max(portfolio?.net_worth ?? 25000, 25000);
-  const maxSingleCap = netWorth * 0.35;
+  const maxSingleCap = Number((netWorth * 0.35).toFixed(2));
 
   const maxAllowedQty = useMemo(() => {
     if (!price || price <= 0) return 0;
@@ -122,11 +156,20 @@ export function ExecutionDock() {
     if (tab === "COVER") return existingShort?.quantity ?? 0;
 
     const currentPosQty = tab === "BUY" ? existingLong?.quantity ?? 0 : existingShort?.quantity ?? 0;
-    const byCash = Math.floor(cash / price);
-    const byCap = Math.floor(maxSingleCap / price) - currentPosQty;
-    const byShareCap = 40 - currentPosQty;
-    return Math.max(0, Math.min(byCash, byCap, byShareCap));
-  }, [tab, price, cash, maxSingleCap, existingLong, existingShort]);
+    const room = Math.max(0, 40 - currentPosQty);
+    let best = 0;
+    for (let q = 1; q <= room; q++) {
+      const fill = estimateExecutionPrice(price, q, tab, liquidityDepth);
+      const qOrderVal = Number((q * fill).toFixed(2));
+      const postStockVal = Number(((currentPosQty + q) * fill).toFixed(2));
+      if (qOrderVal <= cash && postStockVal <= maxSingleCap) {
+        best = q;
+      } else {
+        break;
+      }
+    }
+    return best;
+  }, [tab, price, liquidityDepth, cash, maxSingleCap, existingLong, existingShort]);
 
   const validationError = useMemo(() => {
     if (!stock || price <= 0) return "Waiting for live market quote.";
@@ -231,10 +274,10 @@ export function ExecutionDock() {
   const actionMeta = ACTION_META[tab];
 
   const estClosePnl =
-    tab === "SELL" && existingLong && qty > 0
-      ? (price - existingLong.avg_entry_price) * qty
-      : tab === "COVER" && existingShort && qty > 0
-      ? (existingShort.avg_entry_price - price) * qty
+    tab === "SELL" && existingLong && qty > 0 && estFillPrice > 0
+      ? (estFillPrice - existingLong.avg_entry_price) * qty
+      : tab === "COVER" && existingShort && qty > 0 && estFillPrice > 0
+      ? (existingShort.avg_entry_price - estFillPrice) * qty
       : null;
 
   return (
@@ -454,10 +497,23 @@ export function ExecutionDock() {
           <div className="bg-[var(--tv-bg)] border border-[var(--tv-border)] rounded-lg px-2.5 py-1.5 space-y-1 text-[11px]">
             <div className="flex justify-between">
               <span
+                title="Estimated fill price including 0.25% bid/ask spread and order size price impact."
+                className="text-[var(--tv-muted)] inline-flex items-center gap-1 cursor-help"
+              >
+                <span>Est. Fill Price</span>
+                <Info className="w-3 h-3 opacity-80" strokeWidth={1.75} />
+              </span>
+              <span className="font-mono font-semibold text-[var(--tv-text)] tabular-nums">
+                ₹{estFillPrice.toFixed(2)}
+              </span>
+            </div>
+
+            <div className="flex justify-between">
+              <span
                 title={
                   tab === "SHORT"
-                    ? "100% of short trade value is held as collateral until you COVER."
-                    : "Total rupee value of this order at the current spot price."
+                    ? "100% of estimated short fill value is held as collateral until you COVER."
+                    : "Estimated rupee value including 0.25% spread and price impact."
                 }
                 className={`text-[var(--tv-muted)] inline-flex items-center gap-1 ${
                   tab === "SHORT" ? "cursor-help" : ""

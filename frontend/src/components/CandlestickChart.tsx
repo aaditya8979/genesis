@@ -136,6 +136,7 @@ export function CandlestickChart() {
   const chartCommand = useMarketStore((s) => s.chartCommand);
   const chartCommandNonce = useMarketStore((s) => s.chartCommandNonce);
   const marketResetNonce = useMarketStore((s) => s.marketResetNonce);
+  const gapBackfillNonce = useMarketStore((s) => s.gapBackfillNonce);
   const dispatchChartCommand = useMarketStore((s) => s.dispatchChartCommand);
   const setAutoScale = useMarketStore((s) => s.setAutoScale);
   const setPriceScaleMode = useMarketStore((s) => s.setPriceScaleMode);
@@ -428,6 +429,7 @@ export function CandlestickChart() {
   const renderedKeyRef = useRef<string>("");
   const renderedLenRef = useRef<number>(0);
   const lastRenderedTimeRef = useRef<number>(0);
+  const renderedBackfillNonceRef = useRef<number>(0);
 
   useEffect(() => {
     const cs = candleSeriesRef.current;
@@ -437,6 +439,7 @@ export function CandlestickChart() {
 
     const currentKey = `${selectedSymbol}:${timeframeSec}:${marketResetNonce}`;
     const lastTs = resampled[resampled.length - 1].time;
+    const hasBackfill = renderedBackfillNonceRef.current !== gapBackfillNonce;
     const needsFullReset =
       renderedKeyRef.current !== currentKey ||
       renderedLenRef.current === 0 ||
@@ -490,6 +493,42 @@ export function CandlestickChart() {
       renderedKeyRef.current = currentKey;
       renderedLenRef.current = len;
       lastRenderedTimeRef.current = lastTs;
+      renderedBackfillNonceRef.current = gapBackfillNonce;
+    } else if (hasBackfill) {
+      const prevRange = chart.timeScale().getVisibleLogicalRange();
+      const addedCount = resampled.length - renderedLenRef.current;
+      cs.setData(
+        resampled.map((b) => ({
+          time: b.time as Time,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        }))
+      );
+      vs.setData(
+        resampled.map((b) => ({
+          time: b.time as Time,
+          value: b.volume,
+          color: b.close >= b.open ? "rgba(18, 168, 143, 0.24)" : "rgba(220, 76, 90, 0.24)",
+        }))
+      );
+      renderedLenRef.current = resampled.length;
+      lastRenderedTimeRef.current = lastTs;
+      renderedBackfillNonceRef.current = gapBackfillNonce;
+
+      if (isFollowingLiveRef.current) {
+        const w = prevRange ? Math.max(12, prevRange.to - prevRange.from) : 40;
+        const liveRange = {
+          from: Math.max(-2, resampled.length - w + LIVE_RIGHT_OFFSET),
+          to: resampled.length + LIVE_RIGHT_OFFSET,
+        };
+        chart.timeScale().setVisibleLogicalRange(liveRange);
+        syncSliderDom(liveRange);
+      } else if (prevRange && addedCount !== 0) {
+        chart.timeScale().setVisibleLogicalRange(prevRange);
+        syncSliderDom(prevRange);
+      }
     } else {
       // Update only bars >= lastRenderedTimeRef.current so ring-buffer eviction at 480 bars never resets zoom/pan
       let startIdx = resampled.length - 1;
@@ -521,7 +560,7 @@ export function CandlestickChart() {
     }
 
     paintOhlcDom(resampled[resampled.length - 1]);
-  }, [resampled, selectedSymbol, timeframeSec, marketResetNonce, setAutoScale, syncSliderDom]);
+  }, [resampled, selectedSymbol, timeframeSec, marketResetNonce, gapBackfillNonce, setAutoScale, syncSliderDom]);
 
   useEffect(() => {
     const cs = candleSeriesRef.current;

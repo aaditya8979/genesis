@@ -312,6 +312,8 @@ class MarketEngine:
         self.event_feed: deque = deque(maxlen=15)
         self.chart_markers: deque = deque(maxlen=30)
         self.seq: int = 0
+        self.account_event_seq: int = 0
+        self.is_restoring: bool = False
         self.tick_history: deque = deque(maxlen=5)
         self.last_orders_per_sec: float = 0.0
         self._order_timestamps: deque = deque()
@@ -331,6 +333,13 @@ class MarketEngine:
 
     def mark_dirty(self) -> None:
         self._state_version += 1
+
+    def bump_account_event(self) -> int:
+        self.account_event_seq += 1
+        self._cached_poll_seq = -1
+        self._cached_unchanged_seq = -1
+        self.mark_dirty()
+        return self.account_event_seq
 
     def init_from_catalog(self) -> None:
         now_sec = int(time.time())
@@ -440,6 +449,7 @@ class MarketEngine:
         return {
             "event": event_name,
             "seq": seq,
+            "account_event_seq": self.account_event_seq,
             "server_time_ms": int(now * 1000),
             "is_market_open": self.is_market_open,
             "ticks_enabled": self.ticks_enabled,
@@ -554,9 +564,26 @@ class MarketEngine:
             entry["company_name"] = st.company_name
             entry["sector"] = st.sector
             entry["pe_ratio"] = st.pe_ratio
+            entry["liquidity_depth"] = st.liquidity_depth
             entry["candles"] = [c.to_dict() for c in st.candles]
             result.append(entry)
         return result
+
+    def get_candles_since_json(self, since_ts: int = 0) -> bytes:
+        """Return only bars >= since_ts (bounded ring buffer) to backfill gaps on phone reconnects."""
+        cutoff = max(0, int(since_ts))
+        candles_by_symbol: dict[str, list[dict]] = {}
+        for sym, st in self.stocks.items():
+            if cutoff <= 0:
+                bars = [c.to_dict() for c in list(st.candles)[-120:]]
+            else:
+                bars = [c.to_dict() for c in st.candles if c.time >= cutoff]
+            if bars:
+                candles_by_symbol[sym] = bars
+        return orjson.dumps({
+            "seq": self.seq,
+            "candles": candles_by_symbol,
+        })
 
     def get_bootstrap_catalog_json(self) -> bytes:
         """P1: Cache serialized 30-stock + 480-candle bootstrap catalog bytes across 1,000 students."""
@@ -691,6 +718,11 @@ class MarketEngine:
                         for c in valid_bars:
                             st.candles.append(CandleBar(**c))
         self._last_broadcast_stocks.clear()
+        self._cached_bootstrap_version = -1
+        self._cached_poll_seq = -1
+        self._cached_snapshot_version = -1
+        self._cached_unchanged_seq = -1
+        self.account_event_seq += 1
         self.mark_dirty()
 
 

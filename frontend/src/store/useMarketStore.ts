@@ -47,6 +47,8 @@ interface MarketStoreState {
   chartCommandNonce: number;
   chartCommand: "FIT" | "ZOOM_IN" | "ZOOM_OUT" | "RANGE_10M" | "RANGE_30M" | "RANGE_ALL" | null;
   marketResetNonce: number;
+  lastCandleGapSinceTs: number | null;
+  gapBackfillNonce: number;
 
   setSelectedSymbol: (symbol: string) => void;
   setTimeframeSec: (tf: TimeframeSec) => void;
@@ -63,6 +65,7 @@ interface MarketStoreState {
   setConnectionMode: (mode: ConnectionMode, label?: string) => void;
   hydrateBootstrap: (payload: any) => void;
   applyTickPayload: (payload: any) => void;
+  mergeBackfillCandles: (candlesBySymbol: Record<string, CandleBar[]>) => void;
   applyPortfolioUpdate: (portfolio: Portfolio, tx?: TransactionItem) => void;
   setFrozenStatus: (isFrozen: boolean) => void;
   resetSession: (expired?: boolean) => void;
@@ -78,7 +81,24 @@ export function flushCandleRingCache(): void {
   saveCandleRingCache(candleBuffer);
 }
 
-function appendBarInPlace(targetMap: Record<string, CandleBar[]>, sym: string, rawBar: CandleBar): boolean {
+export function getCandleSyncTimestamp(symbol?: string): number {
+  const sym = symbol || useMarketStore.getState().selectedSymbol;
+  const selBars = sym ? candleBuffer[sym] : undefined;
+  let minLast = selBars && selBars.length > 0 ? selBars[selBars.length - 1].time : 0;
+  for (const bars of Object.values(candleBuffer)) {
+    if (bars && bars.length > 0) {
+      const t = bars[bars.length - 1].time;
+      if (minLast === 0 || t < minLast) minLast = t;
+    }
+  }
+  return Math.max(0, minLast - 10);
+}
+
+function appendBarInPlace(
+  targetMap: Record<string, CandleBar[]>,
+  sym: string,
+  rawBar: CandleBar
+): { changed: boolean; gapFromTime: number | null } {
   let arr = targetMap[sym];
   if (!arr) {
     arr = [];
@@ -87,14 +107,16 @@ function appendBarInPlace(targetMap: Record<string, CandleBar[]>, sym: string, r
   const bar = { ...rawBar };
   if (arr.length > 0 && arr[arr.length - 1].time === bar.time) {
     arr[arr.length - 1] = bar;
-    return true;
+    return { changed: true, gapFromTime: null };
   }
   if (arr.length === 0 || bar.time > arr[arr.length - 1].time) {
+    const prevTime = arr.length > 0 ? arr[arr.length - 1].time : null;
+    const gapFromTime = prevTime !== null && bar.time - prevTime > 10 ? prevTime : null;
     arr.push(bar);
     if (arr.length > 480) arr.shift();
-    return true;
+    return { changed: true, gapFromTime };
   }
-  return false;
+  return { changed: false, gapFromTime: null };
 }
 
 export const useMarketStore = create<MarketStoreState>((set, get) => ({
@@ -128,6 +150,8 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
   chartCommandNonce: 0,
   chartCommand: null,
   marketResetNonce: 0,
+  lastCandleGapSinceTs: null,
+  gapBackfillNonce: 0,
 
   setSelectedSymbol: (symbol) =>
     set((s) => {
@@ -201,9 +225,11 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
     const nextStocks = payload.stocks.length > 0 || isReset ? { ...state.stocks } : state.stocks;
     let nextCandles = state.candles;
     let selectedChartUpdated = false;
+    let detectedGapSinceTs: number | null = state.lastCandleGapSinceTs;
 
     if (isReset) {
       candleBuffer = {};
+      detectedGapSinceTs = null;
       const resetCandlesMap: Record<string, CandleBar[]> = {};
       for (const tick of payload.stocks as StockTick[]) {
         const prev = nextStocks[tick.symbol];
@@ -229,9 +255,13 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
           if (!candleBuffer[tick.symbol] && state.candles[tick.symbol]) {
             candleBuffer[tick.symbol] = state.candles[tick.symbol].slice();
           }
-          const changed = appendBarInPlace(candleBuffer, tick.symbol, tick.candle);
-          if (changed && tick.symbol === state.selectedSymbol) {
+          const res = appendBarInPlace(candleBuffer, tick.symbol, tick.candle);
+          if (res.changed && tick.symbol === state.selectedSymbol) {
             selectedChartUpdated = true;
+          }
+          if (res.gapFromTime !== null) {
+            detectedGapSinceTs =
+              detectedGapSinceTs === null ? res.gapFromTime : Math.min(detectedGapSinceTs, res.gapFromTime);
           }
         }
       }
@@ -307,7 +337,33 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
       eventFeed: payload.event_feed ?? state.eventFeed,
       chartMarkers: payload.chart_markers ?? state.chartMarkers,
       marketResetNonce: isReset ? state.marketResetNonce + 1 : state.marketResetNonce,
+      lastCandleGapSinceTs: detectedGapSinceTs,
     });
+  },
+
+  mergeBackfillCandles: (candlesBySymbol) => {
+    const state = get();
+    if (!candlesBySymbol || typeof candlesBySymbol !== "object") return;
+    let selectedUpdated = false;
+    for (const [sym, incoming] of Object.entries(candlesBySymbol)) {
+      if (!Array.isArray(incoming) || incoming.length === 0) continue;
+      const baseBars = candleBuffer[sym] || state.candles[sym] || [];
+      const mergedMap = new Map<number, CandleBar>();
+      for (const b of baseBars) mergedMap.set(b.time, b);
+      for (const b of incoming) mergedMap.set(b.time, { ...b });
+      const merged = Array.from(mergedMap.values())
+        .sort((a, b) => a.time - b.time)
+        .slice(-480);
+      candleBuffer[sym] = merged;
+      if (sym === state.selectedSymbol) selectedUpdated = true;
+    }
+    set((s) => ({
+      candles: selectedUpdated
+        ? { ...s.candles, [s.selectedSymbol]: (candleBuffer[s.selectedSymbol] || []).slice() }
+        : s.candles,
+      lastCandleGapSinceTs: null,
+      gapBackfillNonce: s.gapBackfillNonce + 1,
+    }));
   },
 
   applyPortfolioUpdate: (portfolio, tx) =>

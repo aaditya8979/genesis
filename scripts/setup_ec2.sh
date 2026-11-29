@@ -122,6 +122,7 @@ else
       -out nginx/ssl/fullchain.pem \
       -subj "/CN=genesis2026.local"
   fi
+  chmod 644 nginx/ssl/fullchain.pem nginx/ssl/privkey.pem 2>/dev/null || sudo chmod 644 nginx/ssl/fullchain.pem nginx/ssl/privkey.pem
 fi
 
 # Optional S3 pre-boot restore + 1-minute off-instance snapshot sync cron

@@ -32,6 +32,20 @@ interface Props {
 }
 
 type CohortTab = "REAL" | "DUMMY" | "ALL";
+type IssuedCodeRow = { registration_no: string; email: string; full_name: string; login_code: string };
+
+const ISSUED_CODES_STORAGE_KEY = "genesis_admin_issued_codes";
+
+function loadStoredIssuedCodes(): IssuedCodeRow[] {
+  try {
+    const raw = sessionStorage.getItem(ISSUED_CODES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 function csvSafeCell(v: string | number | boolean): string {
   const s = String(v ?? "");
@@ -61,7 +75,33 @@ export function AdminPortal({ onBackTerminal }: Props) {
   const [singleName, setSingleName] = useState("");
   const [bulkCsvText, setBulkCsvText] = useState("");
   const [importCash, setImportCash] = useState(25000);
-  const [issuedBatchCodes, setIssuedBatchCodes] = useState<Array<{ registration_no: string; email: string; full_name: string; login_code: string }>>([]);
+  const [importBusy, setImportBusy] = useState(false);
+  const [issuedBatchCodes, setIssuedBatchCodes] = useState<IssuedCodeRow[]>(() => loadStoredIssuedCodes());
+
+  const mergeIssuedCodes = (incoming: IssuedCodeRow[]) => {
+    if (!Array.isArray(incoming) || incoming.length === 0) return;
+    setIssuedBatchCodes((prev) => {
+      const map = new Map<string, IssuedCodeRow>();
+      for (const row of prev) map.set(row.registration_no, row);
+      for (const row of incoming) map.set(row.registration_no, row);
+      const next = Array.from(map.values());
+      try {
+        sessionStorage.setItem(ISSUED_CODES_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage limits
+      }
+      return next;
+    });
+  };
+
+  const clearIssuedCodes = () => {
+    setIssuedBatchCodes([]);
+    try {
+      sessionStorage.removeItem(ISSUED_CODES_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  };
 
   // Market Controls State
   const [whaleSymbol, setWhaleSymbol] = useState("TMND");
@@ -256,6 +296,14 @@ export function AdminPortal({ onBackTerminal }: Props) {
         method: "POST",
       });
       setLatestIssuedCode({ registration_no: res.registration_no, code: res.login_code });
+      mergeIssuedCodes([
+        {
+          registration_no: res.registration_no,
+          email: res.email || "",
+          full_name: res.full_name || res.registration_no,
+          login_code: res.login_code,
+        },
+      ]);
       toast.success(`1-Time Code for ${res.registration_no}: ${res.login_code}`, { duration: 10000 });
       fetchOverview();
     } catch (err: any) {
@@ -265,10 +313,12 @@ export function AdminPortal({ onBackTerminal }: Props) {
 
   const handleSingleRealAdd = async (e: FormEvent) => {
     e.preventDefault();
-    if (!singleReg.trim() || !singleEmail.trim()) return;
+    if (!singleReg.trim() || !singleEmail.trim() || importBusy) return;
+    setImportBusy(true);
     try {
       const res = await apiFetch<any>("/api/v1/admin/users/import-real", {
         method: "POST",
+        timeoutMs: 30000,
         body: JSON.stringify({
           participants: [
             {
@@ -281,12 +331,12 @@ export function AdminPortal({ onBackTerminal }: Props) {
         }),
       });
       if (Array.isArray(res.issued_codes) && res.issued_codes.length > 0) {
-        setIssuedBatchCodes(res.issued_codes);
+        mergeIssuedCodes(res.issued_codes);
         const c = res.issued_codes[0];
         setLatestIssuedCode({ registration_no: c.registration_no, code: c.login_code });
         toast.success(`Saved ${c.registration_no} — 1-Time Code: ${c.login_code}`, { duration: 10000 });
       } else {
-        toast.success(`Saved REAL participant (${res.created} added, ${res.updated} updated)`);
+        toast.success(`Saved REAL participant (${res.created} added, ${res.updated} updated — existing active code kept)`);
       }
       setSingleReg("");
       setSingleEmail("");
@@ -295,10 +345,13 @@ export function AdminPortal({ onBackTerminal }: Props) {
       fetchOverview();
     } catch (err: any) {
       toast.error(err?.message || "Failed to save real student");
+    } finally {
+      setImportBusy(false);
     }
   };
 
   const handleBulkCsvImport = async () => {
+    if (importBusy) return;
     const lines = bulkCsvText
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -322,20 +375,42 @@ export function AdminPortal({ onBackTerminal }: Props) {
       return;
     }
 
+    setImportBusy(true);
+    let totalCreated = 0;
+    let totalUpdated = 0;
+    let totalCodes = 0;
+    const CHUNK_SIZE = 50;
+    let remainingStart = 0;
     try {
-      const res = await apiFetch<any>("/api/v1/admin/users/import-real", {
-        method: "POST",
-        body: JSON.stringify({ participants: items, starting_cash: importCash }),
-      });
-      if (Array.isArray(res.issued_codes) && res.issued_codes.length > 0) {
-        setIssuedBatchCodes(res.issued_codes);
+      for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+        remainingStart = i;
+        const batch = items.slice(i, i + CHUNK_SIZE);
+        const res = await apiFetch<any>("/api/v1/admin/users/import-real", {
+          method: "POST",
+          timeoutMs: 30000,
+          body: JSON.stringify({ participants: batch, starting_cash: importCash }),
+        });
+        totalCreated += Number(res.created || 0);
+        totalUpdated += Number(res.updated || 0);
+        if (Array.isArray(res.issued_codes) && res.issued_codes.length > 0) {
+          mergeIssuedCodes(res.issued_codes);
+          totalCodes += res.issued_codes.length;
+        }
       }
-      toast.success(`Real cohort imported: ${res.created} created, ${res.updated} updated (${res.issued_codes?.length ?? 0} codes issued)`);
+      toast.success(
+        `Real cohort imported: ${totalCreated} created, ${totalUpdated} updated (${totalCodes} codes issued)`
+      );
       setBulkCsvText("");
       setCohortTab("REAL");
       fetchOverview();
     } catch (err: any) {
+      if (totalCreated > 0 || totalUpdated > 0) {
+        const remainingLines = lines.slice(remainingStart).join("\n");
+        setBulkCsvText(remainingLines);
+      }
       toast.error(err?.message || "Bulk import failed");
+    } finally {
+      setImportBusy(false);
     }
   };
 
@@ -828,6 +903,7 @@ export function AdminPortal({ onBackTerminal }: Props) {
             type="button"
             onClick={() => {
               localStorage.removeItem("genesis_admin_token");
+              clearIssuedCodes();
               setAuthorized(false);
             }}
             title="Lock Admin Desk"
@@ -1328,9 +1404,10 @@ export function AdminPortal({ onBackTerminal }: Props) {
                   />
                   <button
                     type="submit"
-                    className="px-3 py-1 rounded bg-[#2962FF] hover:bg-[#1E53E5] text-white font-semibold"
+                    disabled={importBusy}
+                    className="px-3 py-1 rounded bg-[#2962FF] hover:bg-[#1E53E5] disabled:opacity-50 text-white font-semibold"
                   >
-                    Save Real User
+                    {importBusy ? "Saving..." : "Save Real User"}
                   </button>
                 </div>
               </form>
@@ -1349,19 +1426,29 @@ export function AdminPortal({ onBackTerminal }: Props) {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    disabled={importBusy}
                     onClick={handleBulkCsvImport}
-                    className="px-3 py-1 rounded bg-[#089981] hover:bg-[#067A67] text-white font-semibold"
+                    className="px-3 py-1 rounded bg-[#089981] hover:bg-[#067A67] disabled:opacity-50 text-white font-semibold"
                   >
-                    Import Bulk Real Roster
+                    {importBusy ? "Importing..." : "Import Bulk Real Roster"}
                   </button>
                   {issuedBatchCodes.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={downloadIssuedCodesCsv}
-                      className="px-3 py-1 rounded bg-[#2962FF]/15 hover:bg-[#2962FF]/25 border border-[#2962FF]/35 text-[#2962FF] font-semibold flex items-center gap-1"
-                    >
-                      <Download className="w-3.5 h-3.5" /> Download 1-Time Codes CSV ({issuedBatchCodes.length})
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={downloadIssuedCodesCsv}
+                        className="px-3 py-1 rounded bg-[#2962FF]/15 hover:bg-[#2962FF]/25 border border-[#2962FF]/35 text-[#2962FF] font-semibold flex items-center gap-1"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Download 1-Time Codes CSV ({issuedBatchCodes.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={clearIssuedCodes}
+                        className="px-2.5 py-1 rounded bg-[var(--tv-surface)] hover:bg-[var(--tv-hover)] border border-[var(--tv-border)] text-[var(--tv-muted)] text-[11px] font-medium"
+                      >
+                        Clear List
+                      </button>
+                    </>
                   )}
                 </div>
               </div>

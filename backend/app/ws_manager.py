@@ -72,10 +72,7 @@ class WebSocketManager:
                 pass
 
     async def connect_admin(self, websocket: WebSocket) -> None:
-        # Assume already accepted or accept here; supersede any stale/previous admin screen (P6: keep one admin screen open)
-        for existing in list(self.admin_sockets):
-            if existing is not websocket:
-                self.disconnect_admin(existing, close_socket=True, code=4001, reason="Superseded by newer admin session")
+        # Support multiple organizer desks receiving the shared 12s telemetry broadcast (P6 keeps single calc loop)
         self.admin_sockets.add(websocket)
 
     def disconnect_admin(

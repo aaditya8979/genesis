@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { apiFetch, formatSignedInr, getActiveHttpBase, getActiveWsUrl, rotateGateway } from "./gateway";
-import { flushCandleRingCache, useMarketStore } from "../store/useMarketStore";
+import { flushCandleRingCache, getCandleSyncTimestamp, useMarketStore } from "../store/useMarketStore";
 
 export function useMarketSocket(enabled: boolean) {
   const wsRef = useRef<WebSocket | null>(null);
@@ -11,9 +11,15 @@ export function useMarketSocket(enabled: boolean) {
   const openTimeoutRef = useRef<number | null>(null);
   const failedWsCountRef = useRef<number>(0);
   const isPollingRef = useRef<boolean>(false);
+  const hadOpenedWsRef = useRef<boolean>(false);
+  const lastAccountEventSeqRef = useRef<number>(-1);
+  const pollCycleRef = useRef<number>(0);
+  const backfillInFlightRef = useRef<boolean>(false);
+  const lastBackfillTsRef = useRef<number>(0);
 
   const hydrateBootstrap = useMarketStore((s) => s.hydrateBootstrap);
   const applyTickPayload = useMarketStore((s) => s.applyTickPayload);
+  const mergeBackfillCandles = useMarketStore((s) => s.mergeBackfillCandles);
   const applyPortfolioUpdate = useMarketStore((s) => s.applyPortfolioUpdate);
   const setFrozenStatus = useMarketStore((s) => s.setFrozenStatus);
   const setConnectionMode = useMarketStore((s) => s.setConnectionMode);
@@ -76,9 +82,32 @@ export function useMarketSocket(enabled: boolean) {
       }
     };
 
+    const backfillCandlesIfNeeded = async (sinceTsOverride?: number) => {
+      if (disposed || backfillInFlightRef.current) return;
+      const now = Date.now();
+      if (now - lastBackfillTsRef.current < 3000) return;
+      const sinceTs = sinceTsOverride ?? getCandleSyncTimestamp();
+      if (sinceTs <= 0) return;
+      backfillInFlightRef.current = true;
+      lastBackfillTsRef.current = now;
+      try {
+        const res = await apiFetch<{ candles?: Record<string, any[]> }>(
+          `/api/v1/market/candles?since_ts=${sinceTs}`
+        );
+        if (!disposed && res?.candles) {
+          mergeBackfillCandles(res.candles);
+        }
+      } catch {
+        // non-fatal; live ticks keep charting forward
+      } finally {
+        backfillInFlightRef.current = false;
+      }
+    };
+
     const startPollingFallback = () => {
       if (pollTimerRef.current || disposed) return;
       isPollingRef.current = true;
+      pollCycleRef.current = 0;
       setConnectionMode("POLLING_FALLBACK", getActiveHttpBase() ? "STANDBY" : "PRIMARY");
       toast.warning("Firewall switched feed to HTTPS Polling fallback — market remains live.");
 
@@ -86,12 +115,31 @@ export function useMarketSocket(enabled: boolean) {
         if (disposed) return;
         try {
           const seq = useMarketStore.getState().seq;
-          const [payload] = await Promise.all([
-            apiFetch<any>(`/api/v1/market/ticks?since_seq=${seq}`),
-            refreshPortfolioOnly(),
-          ]);
-          if (!disposed && payload) {
-            applyTickPayload(payload);
+          const payload = await apiFetch<any>(`/api/v1/market/ticks?since_seq=${seq}`);
+          if (disposed || !payload) return;
+
+          const cycle = pollCycleRef.current;
+          pollCycleRef.current += 1;
+
+          const incomingAcctSeq =
+            typeof payload.account_event_seq === "number" ? payload.account_event_seq : -1;
+          const acctEventChanged =
+            incomingAcctSeq >= 0 &&
+            lastAccountEventSeqRef.current >= 0 &&
+            incomingAcctSeq !== lastAccountEventSeqRef.current;
+          if (incomingAcctSeq >= 0) {
+            lastAccountEventSeqRef.current = incomingAcctSeq;
+          }
+
+          // Only hit DB-backed /portfolio/me on first fallback poll, admin/liquidation event, or 32s safety sweep
+          if (cycle === 0 || acctEventChanged || cycle % 8 === 0) {
+            void refreshPortfolioOnly();
+          }
+
+          applyTickPayload(payload);
+          const gapTs = useMarketStore.getState().lastCandleGapSinceTs;
+          if (gapTs !== null) {
+            void backfillCandlesIfNeeded(Math.max(0, gapTs - 10));
           }
         } catch {
           // gateway rotation handled inside apiFetch
@@ -151,6 +199,8 @@ export function useMarketSocket(enabled: boolean) {
         const latestToken = localStorage.getItem("genesis_token") || "";
         ws.send(JSON.stringify({ type: "auth", token: latestToken }));
 
+        const wasDisconnected = hadOpenedWsRef.current || isPollingRef.current;
+        hadOpenedWsRef.current = true;
         failedWsCountRef.current = 0;
         isPollingRef.current = false;
         if (pollTimerRef.current) {
@@ -158,6 +208,10 @@ export function useMarketSocket(enabled: boolean) {
           pollTimerRef.current = null;
         }
         setConnectionMode("LIVE_WSS", "LIVE");
+
+        if (wasDisconnected) {
+          void backfillCandlesIfNeeded();
+        }
 
         // 15s heartbeat keeps Fortinet DPI from reaping socket and verifies session expiry
         if (heartbeatRef.current) window.clearInterval(heartbeatRef.current);
@@ -209,6 +263,10 @@ export function useMarketSocket(enabled: boolean) {
           }
 
           applyTickPayload(msg);
+          const gapTs = useMarketStore.getState().lastCandleGapSinceTs;
+          if (gapTs !== null) {
+            void backfillCandlesIfNeeded(Math.max(0, gapTs - 10));
+          }
         } catch {
           // ignore malformed frame
         }
@@ -259,6 +317,7 @@ export function useMarketSocket(enabled: boolean) {
       if (document.visibilityState === "visible") {
         // P2 fix: Refresh only lightweight portfolio & frozen status on tab return (never full 400KB bootstrap)
         void refreshPortfolioOnly();
+        void backfillCandlesIfNeeded();
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
           connectWs();
         } else {
@@ -284,6 +343,6 @@ export function useMarketSocket(enabled: boolean) {
         wsRef.current.close();
       }
     };
-  }, [enabled, applyPortfolioUpdate, applyTickPayload, hydrateBootstrap, resetSession, setConnectionMode, setFrozenStatus]);
+  }, [enabled, applyPortfolioUpdate, applyTickPayload, hydrateBootstrap, mergeBackfillCandles, resetSession, setConnectionMode, setFrozenStatus]);
 }
 

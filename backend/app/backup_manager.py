@@ -36,6 +36,8 @@ _last_backed_up_seq = -1
 _cached_tx_rows: deque[dict[str, Any]] = deque(maxlen=10000)
 _cached_tx_ids: set[str] = set()
 _last_tx_watermark: datetime | None = None
+_restore_lock = asyncio.Lock()
+_last_pulled_primary_marker: tuple[str | None, int] | None = None
 
 
 def invalidate_backup_cache() -> None:
@@ -340,6 +342,10 @@ async def write_pre_restore_backup(db: AsyncSession) -> Path | None:
     tmp = backup_dir / f"pre_restore_{stamp}.json.tmp"
     tmp.write_bytes(dumps_json(snap).encode("utf-8"))
     os.replace(tmp, target)
+    # Keep pre-restore safety backups bounded so disk never fills up
+    old_pre = sorted(backup_dir.glob("pre_restore_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for stale in old_pre[5:]:
+        stale.unlink(missing_ok=True)
     return target
 
 
@@ -386,30 +392,63 @@ async def apply_snapshot_restore(
     allow_downgrade: bool = True,
     backup_first: bool = True,
 ) -> dict[str, Any]:
-    """Validate, optionally guard against older backups, back up live state, then atomically hydrate."""
+    """Pause trading, validate, optionally guard against older backups, commit DB first, then update RAM."""
     validate_snapshot_payload(snap)
 
-    if not allow_downgrade:
-        conflict = await check_snapshot_downgrade(db, snap)
-        if conflict is not None:
-            raise SnapshotConflictError(
-                f"Snapshot (seq #{conflict['snap_seq']}) is older than current live state "
-                f"(seq #{conflict['current_seq']}, {conflict['newer_tx_count']} newer trades, "
-                f"{conflict['missing_real_users']} newer real students). Confirm override to restore."
-            )
+    async with _restore_lock:
+        if not allow_downgrade:
+            conflict = await check_snapshot_downgrade(db, snap)
+            if conflict is not None:
+                raise SnapshotConflictError(
+                    f"Snapshot (seq #{conflict['snap_seq']}) is older than current live state "
+                    f"(seq #{conflict['current_seq']}, {conflict['newer_tx_count']} newer trades, "
+                    f"{conflict['missing_real_users']} newer real students). Confirm override to restore."
+                )
 
-    if backup_first:
-        await write_pre_restore_backup(db)
+        if backup_first:
+            await write_pre_restore_backup(db)
 
-    if "market_runtime" in snap:
-        market_engine.restore_runtime_state(snap["market_runtime"])
+        prev_market_open = market_engine.is_market_open
+        market_engine.is_restoring = True
+        market_engine.is_market_open = False
+        try:
+            res = await _apply_snapshot_restore_db(db, snap, prev_market_open=prev_market_open)
+            if "market_runtime" in snap:
+                market_engine.restore_runtime_state(snap["market_runtime"])
+            else:
+                market_engine.is_market_open = prev_market_open
+                market_engine.bump_account_event()
+            return res
+        except Exception:
+            await db.rollback()
+            market_engine.is_market_open = prev_market_open
+            raise
+        finally:
+            market_engine.is_restoring = False
+
+
+async def _apply_snapshot_restore_db(
+    db: AsyncSession,
+    snap: dict[str, Any],
+    *,
+    prev_market_open: bool,
+) -> dict[str, Any]:
+    runtime = snap.get("market_runtime") or {}
+    runtime_stocks = runtime.get("stocks") or {}
 
     stocks_res = await db.execute(select(Stock))
     stock_by_sym = {s.symbol: s for s in stocks_res.scalars().all()}
-    for sym, st in market_engine.stocks.items():
+    for sym, st_mem in market_engine.stocks.items():
         if sym in stock_by_sym:
-            stock_by_sym[sym].current_price = d2(st.current_price)
-            stock_by_sym[sym].anchor_price = d2(st.anchor_price)
+            sdata = runtime_stocks.get(sym)
+            if sdata and float(sdata.get("current_price", 0)) <= st_mem._max_sane_price():
+                target_cur = st_mem._clamp_price(float(sdata["current_price"]))
+                target_anc = st_mem._clamp_price(float(sdata.get("anchor_price", target_cur)))
+            else:
+                target_cur = st_mem.current_price
+                target_anc = st_mem.anchor_price
+            stock_by_sym[sym].current_price = d2(target_cur)
+            stock_by_sym[sym].anchor_price = d2(target_anc)
 
     # Remap snapshot user_id -> existing DB user.id by id or registration_no/email (prevents dummy UUID conflicts)
     existing_users_res = await db.execute(select(User))
@@ -539,19 +578,20 @@ async def apply_snapshot_restore(
             existing_txids.add(tid)
             restored_tx_count += 1
 
+    restored_seq = int(runtime.get("seq", snap.get("seq", market_engine.seq)))
     ms_res = await db.execute(select(MarketSettings).where(MarketSettings.id == 1))
     ms = ms_res.scalar_one_or_none()
     if ms:
-        ms.is_market_open = market_engine.is_market_open
-        ms.is_leaderboard_frozen = market_engine.is_leaderboard_frozen
-        ms.ticks_enabled = market_engine.ticks_enabled
-        ms.active_era_id = market_engine.active_era_id
-        ms.active_scenario_name = market_engine.active_scenario_name
-        ms.active_headline = market_engine.active_headline
+        ms.is_market_open = bool(runtime.get("is_market_open", prev_market_open))
+        ms.is_leaderboard_frozen = bool(runtime.get("is_leaderboard_frozen", market_engine.is_leaderboard_frozen))
+        ms.ticks_enabled = bool(runtime.get("ticks_enabled", market_engine.ticks_enabled))
+        ms.active_era_id = runtime.get("active_era_id", market_engine.active_era_id)
+        ms.active_scenario_name = runtime.get("active_scenario_name", market_engine.active_scenario_name)
+        ms.active_headline = runtime.get("active_headline", market_engine.active_headline)
 
     db.add(AdminAuditLog(
         action_type="SNAPSHOT_RESTORE",
-        details=f"Restored seq={market_engine.seq}, users={len(snap.get('users', []))}, tx={restored_tx_count}",
+        details=f"Restored seq={restored_seq}, users={len(snap.get('users', []))}, tx={restored_tx_count}",
     ))
     await db.commit()
     invalidate_backup_cache()
@@ -560,7 +600,7 @@ async def apply_snapshot_restore(
         "restored_users": len(snap.get("users", [])),
         "restored_holdings": len(snap.get("holdings", [])),
         "restored_transactions": restored_tx_count,
-        "seq": market_engine.seq,
+        "seq": restored_seq,
     }
 
 
@@ -809,7 +849,7 @@ async def push_snapshot_to_standby(snapshot: dict[str, Any]) -> bool:
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.post(
-                f"{settings.STANDBY_SYNC_URL.strip().rstrip('/')}/api/v1/system/restore?confirm=true",
+                f"{settings.STANDBY_SYNC_URL.strip().rstrip('/')}/api/v1/system/restore?confirm=true&force=true&replicate=true",
                 content=dumps_json(snapshot).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
@@ -974,7 +1014,7 @@ async def startup_auto_recover() -> dict[str, Any] | None:
 
 async def snapshot_exporter_loop() -> None:
     """Periodic + event-driven backup exporter (or pull loop when running as Tier-2 Standby)."""
-    global _force_checkpoint_flag
+    global _force_checkpoint_flag, _last_pulled_primary_marker
     Path(settings.BACKUP_DIR).mkdir(parents=True, exist_ok=True)
     while True:
         try:
@@ -992,10 +1032,13 @@ async def snapshot_exporter_loop() -> None:
 
             if settings.PRIMARY_SYNC_URL.strip():
                 snap = await pull_snapshot_from_primary()
-                if snap and int(snap.get("seq", 0)) > market_engine.seq:
-                    async with AsyncSessionLocal() as db:
-                        await apply_snapshot_restore(db, snap, allow_downgrade=False, backup_first=True)
-                    write_local_snapshot(snap, save_checkpoint=False)
+                if snap:
+                    marker = (snap.get("exported_at"), int(snap.get("seq", 0)))
+                    if marker != _last_pulled_primary_marker:
+                        async with AsyncSessionLocal() as db:
+                            await apply_snapshot_restore(db, snap, allow_downgrade=True, backup_first=False)
+                        write_local_snapshot(snap, save_checkpoint=False)
+                        _last_pulled_primary_marker = marker
                 continue
 
             await execute_full_backup_cycle(save_checkpoint=ckpt, force=ckpt)

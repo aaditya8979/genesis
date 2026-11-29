@@ -2,10 +2,11 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import ipaddress
 import secrets
 import time
 import jwt
-from fastapi import Depends, Header, HTTPException, Request, status
+from fastapi import Depends, Header, HTTPException, Request, WebSocket, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -81,14 +82,47 @@ class FailedAttemptLimiter:
         self._failures.pop(key, None)
 
 
-admin_auth_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=5, global_max_failures=10)
-student_code_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=5)
+admin_auth_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=5, global_max_failures=None)
+student_code_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=15)
+student_ip_reg_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=5)
+student_ip_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=25)
+
+
+def _is_trusted_proxy_ip(host: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(host)
+        return addr.is_loopback or addr.is_private or addr.is_link_local
+    except ValueError:
+        return host in ("local", "testclient")
+
+
+def _extract_client_ip(peer_host: str | None, headers) -> str:
+    peer = (peer_host or "local").strip() or "local"
+    if _is_trusted_proxy_ip(peer) and headers is not None:
+        real_ip = (headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip
+        xff = (headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            for part in xff.split(","):
+                cand = part.strip()
+                if cand:
+                    return cand
+    return peer
 
 
 def get_client_key(request: Request | None) -> str:
-    if request is None or request.client is None:
+    if request is None:
         return "local"
-    return request.client.host or "local"
+    peer = request.client.host if request.client else "local"
+    return _extract_client_ip(peer, request.headers)
+
+
+def get_ws_client_key(websocket: WebSocket | None) -> str:
+    if websocket is None:
+        return "ws"
+    peer = websocket.client.host if websocket.client else "ws"
+    return _extract_client_ip(peer, websocket.headers)
 
 
 def create_access_token(user_id: str, email: str, registration_no: str, role: str) -> str:
@@ -148,10 +182,10 @@ async def verify_admin(
 
     if x_admin_secret is not None:
         client_key = get_client_key(request)
-        admin_auth_limiter.check_or_raise(client_key)
         if hmac.compare_digest(x_admin_secret, settings.ADMIN_SECRET_KEY):
             admin_auth_limiter.clear(client_key)
             return {"role": "ADMIN", "via": "secret"}
+        admin_auth_limiter.check_or_raise(client_key)
         admin_auth_limiter.record_failure(client_key)
 
     raise HTTPException(
@@ -176,13 +210,13 @@ async def verify_sync_or_admin(
 
     client_key = get_client_key(request)
     if x_admin_secret is not None or x_sync_secret is not None:
-        admin_auth_limiter.check_or_raise(client_key)
         if x_admin_secret is not None and hmac.compare_digest(x_admin_secret, settings.ADMIN_SECRET_KEY):
             admin_auth_limiter.clear(client_key)
             return {"role": "ADMIN", "via": "secret"}
         if x_sync_secret is not None and hmac.compare_digest(x_sync_secret, settings.STANDBY_SYNC_SECRET):
             admin_auth_limiter.clear(client_key)
             return {"role": "SYNC", "via": "sync"}
+        admin_auth_limiter.check_or_raise(client_key)
         admin_auth_limiter.record_failure(client_key)
 
     raise HTTPException(

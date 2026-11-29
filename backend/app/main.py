@@ -17,7 +17,7 @@ from fastapi.responses import ORJSONResponse
 import orjson
 from pydantic import BaseModel, EmailStr, Field, field_validator
 import random
-from sqlalchemy import desc, func, select, text
+from sqlalchemy import desc, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,8 +28,11 @@ from app.auth import (
     generate_one_time_code,
     get_client_key,
     get_current_user,
+    get_ws_client_key,
     hash_login_code,
     student_code_limiter,
+    student_ip_limiter,
+    student_ip_reg_limiter,
     verify_admin,
     verify_login_code,
     verify_sync_or_admin,
@@ -603,6 +606,8 @@ async def market_tick_loop() -> None:
             _trade_dirty_event.clear()
 
             # P3 fix: At most 1 market update per second, sending changed fields only
+            if market_engine.is_restoring:
+                continue
             market_engine.step_jitter_if_enabled()
             if ws_manager.market_sockets:
                 payload = market_engine.build_delta_tick_payload("PRICE_TICK")
@@ -611,7 +616,7 @@ async def market_tick_loop() -> None:
                 market_engine.seq += 1
                 market_engine.mark_dirty()
 
-            if tick_count % 6 == 0:
+            if tick_count % 6 == 0 and not market_engine.is_restoring:
                 async with AsyncSessionLocal() as db:
                     await run_autonomous_dummy_bot_trades(db)
                     await run_short_squeeze_supervisor(db)
@@ -627,10 +632,23 @@ async def market_tick_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-        await ensure_schema_migrations(conn)
-    await seed_initial_data()
+    last_db_err: Exception | None = None
+    for attempt in range(1, 9):
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+                await ensure_schema_migrations(conn)
+            await seed_initial_data()
+            last_db_err = None
+            break
+        except Exception as exc:
+            last_db_err = exc
+            if attempt < 8:
+                logger.warning("Database not ready yet on startup attempt %d/8: %s", attempt, exc)
+                await asyncio.sleep(1.5)
+    if last_db_err is not None:
+        raise last_db_err
+
     recovered = await startup_auto_recover()
     if recovered:
         logger.info("Startup auto-recovery applied: %s", recovered)
@@ -690,29 +708,40 @@ async def health_check():
 # Pre-Registered Student Login (with Single-Use Code) & Rate-Limited Admin Auth
 # ---------------------------------------------------------------------------
 @app.post("/api/v1/auth/login")
-async def student_login(body: StudentLoginRequest, db: AsyncSession = Depends(get_db)):
+async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     email = body.email.strip().lower()
     reg_no = body.registration_no
+    client_ip = get_client_key(request)
     rate_key = f"login:{reg_no}"
+    ip_reg_key = f"login:{client_ip}:{reg_no}"
+    ip_key = f"login_ip:{client_ip}"
+
+    student_ip_reg_limiter.check_or_raise(ip_reg_key)
+    student_ip_limiter.check_or_raise(ip_key)
     student_code_limiter.check_or_raise(rate_key)
+
+    def _record_login_failure() -> None:
+        student_ip_reg_limiter.record_failure(ip_reg_key)
+        student_ip_limiter.record_failure(ip_key)
+        student_code_limiter.record_failure(rate_key)
 
     res_reg = await db.execute(select(User).where(User.registration_no == reg_no))
     user = res_reg.scalar_one_or_none()
 
     if user is None:
-        student_code_limiter.record_failure(rate_key)
+        _record_login_failure()
         raise HTTPException(
             status_code=403,
             detail="Not on the pre-registered participant list. Ask the organizer desk to register your account.",
         )
     if user.cohort != "REAL" or user.role != "PARTICIPANT":
-        student_code_limiter.record_failure(rate_key)
+        _record_login_failure()
         raise HTTPException(
             status_code=403,
             detail="Bot or administrative accounts cannot sign in via student floor login.",
         )
     if user.email.lower() != email:
-        student_code_limiter.record_failure(rate_key)
+        _record_login_failure()
         raise HTTPException(
             status_code=401,
             detail="Email does not match the pre-registered account for this Registration Number.",
@@ -720,18 +749,32 @@ async def student_login(body: StudentLoginRequest, db: AsyncSession = Depends(ge
 
     is_sqlite = db.bind.dialect.name == "sqlite" if db.bind else False
     async with _user_locks[user.id]:
-        u_stmt = select(User).where(User.id == user.id)
+        # populate_existing ensures we never read a stale cached login_code_hash from AsyncSession's identity map
+        u_stmt = select(User).where(User.id == user.id).execution_options(populate_existing=True)
         if not is_sqlite:
             u_stmt = u_stmt.with_for_update()
         locked_user = (await db.execute(u_stmt)).scalar_one_or_none()
         if locked_user is None or not verify_login_code(body.login_code, locked_user.login_code_hash):
-            student_code_limiter.record_failure(rate_key)
+            _record_login_failure()
             raise HTTPException(
                 status_code=401,
                 detail="Invalid, missing, or already-used one-time access code. Request a code at the check-in desk.",
             )
 
-        # Consume the one-time access code atomically before issuing JWT
+        # Consume the one-time access code atomically with WHERE check before issuing JWT
+        expected_hash = locked_user.login_code_hash
+        upd_res = await db.execute(
+            update(User)
+            .where(User.id == locked_user.id, User.login_code_hash == expected_hash)
+            .values(login_code_hash=None, login_code_issued_at=None)
+        )
+        if upd_res.rowcount != 1:
+            await db.rollback()
+            _record_login_failure()
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid, missing, or already-used one-time access code. Request a code at the check-in desk.",
+            )
         locked_user.login_code_hash = None
         locked_user.login_code_issued_at = None
         if body.full_name and body.full_name.strip() and not locked_user.full_name:
@@ -748,6 +791,7 @@ async def student_login(body: StudentLoginRequest, db: AsyncSession = Depends(ge
             ))
 
         await db.commit()
+        student_ip_reg_limiter.clear(ip_reg_key)
         student_code_limiter.clear(rate_key)
         bump_ledger_version()
 
@@ -771,13 +815,13 @@ async def student_login(body: StudentLoginRequest, db: AsyncSession = Depends(ge
 @app.post("/api/v1/auth/admin-login")
 async def admin_login(body: AdminLoginRequest, request: Request):
     client_key = get_client_key(request)
+    if hmac.compare_digest(body.secret_key, settings.ADMIN_SECRET_KEY):
+        admin_auth_limiter.clear(client_key)
+        token = create_access_token("admin-root", "admin@genesis2026.in", "ADMIN", "ADMIN")
+        return {"access_token": token, "token_type": "bearer", "role": "ADMIN"}
     admin_auth_limiter.check_or_raise(client_key)
-    if not hmac.compare_digest(body.secret_key, settings.ADMIN_SECRET_KEY):
-        admin_auth_limiter.record_failure(client_key)
-        raise HTTPException(status_code=403, detail="Invalid Admin Secret Key")
-    admin_auth_limiter.clear(client_key)
-    token = create_access_token("admin-root", "admin@genesis2026.in", "ADMIN", "ADMIN")
-    return {"access_token": token, "token_type": "bearer", "role": "ADMIN"}
+    admin_auth_limiter.record_failure(client_key)
+    raise HTTPException(status_code=403, detail="Invalid Admin Secret Key")
 
 
 # ---------------------------------------------------------------------------
@@ -841,6 +885,16 @@ async def poll_market_ticks(since_seq: int = Query(default=0)):
         content=market_engine.get_poll_ticks_json(since_seq),
         media_type="application/json",
         headers={"Cache-Control": "public, max-age=1"},
+    )
+
+
+@app.get("/api/v1/market/candles")
+async def get_market_candles(since_ts: int = Query(default=0, ge=0)):
+    """Return candle bars >= since_ts to seamlessly backfill chart gaps after reconnects."""
+    return Response(
+        content=market_engine.get_candles_since_json(since_ts),
+        media_type="application/json",
+        headers={"Cache-Control": "public, max-age=2"},
     )
 
 
@@ -1135,6 +1189,7 @@ async def admin_topup(body: TopupRequest, _admin=Depends(verify_admin), db: Asyn
         ))
         await db.commit()
         bump_ledger_version()
+        market_engine.bump_account_event()
         _invalidate_overview_cache()
         portfolio = await compute_user_portfolio(db, user.id)
 
@@ -1171,6 +1226,7 @@ async def admin_freeze_user(body: FreezeUserRequest, _admin=Depends(verify_admin
     ))
     await db.commit()
     bump_ledger_version()
+    market_engine.bump_account_event()
     _invalidate_overview_cache()
 
     await ws_manager.send_to_user(user.id, {
@@ -1359,6 +1415,7 @@ async def system_restore(
     snapshot: dict,
     confirm: bool = Query(default=False),
     force: bool = Query(default=False),
+    replicate: bool = Query(default=False),
     _auth=Depends(verify_sync_or_admin),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1368,9 +1425,10 @@ async def system_restore(
     except SnapshotValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    is_standby_replication = bool(replicate and _auth.get("via") == "sync")
     real_count = (await db.execute(select(func.count()).select_from(User).where(User.cohort == "REAL"))).scalar_one()
     tx_count = (await db.execute(select(func.count()).select_from(Transaction))).scalar_one()
-    if (real_count > 0 or tx_count > 0) and not confirm:
+    if (real_count > 0 or tx_count > 0) and not confirm and not is_standby_replication:
         raise HTTPException(
             status_code=409,
             detail="Confirmation required before restoring over live accounts. A pre-restore backup will be saved first.",
@@ -1380,8 +1438,8 @@ async def system_restore(
         res = await apply_snapshot_restore(
             db,
             snapshot,
-            allow_downgrade=force,
-            backup_first=True,
+            allow_downgrade=force or is_standby_replication,
+            backup_first=not is_standby_replication,
         )
     except SnapshotValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1507,7 +1565,7 @@ async def admin_websocket(websocket: WebSocket):
         return
 
     await websocket.accept()
-    client_host = websocket.client.host if websocket.client else "ws"
+    client_host = get_ws_client_key(websocket)
     authorized = False
     try:
         raw_auth = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
@@ -1522,15 +1580,15 @@ async def admin_websocket(websocket: WebSocket):
                 except HTTPException:
                     authorized = False
             elif isinstance(sec, str) and sec:
-                try:
-                    admin_auth_limiter.check_or_raise(client_host)
-                    if hmac.compare_digest(sec, settings.ADMIN_SECRET_KEY):
-                        admin_auth_limiter.clear(client_host)
-                        authorized = True
-                    else:
+                if hmac.compare_digest(sec, settings.ADMIN_SECRET_KEY):
+                    admin_auth_limiter.clear(client_host)
+                    authorized = True
+                else:
+                    try:
+                        admin_auth_limiter.check_or_raise(client_host)
                         admin_auth_limiter.record_failure(client_host)
-                except HTTPException:
-                    authorized = False
+                    except HTTPException:
+                        authorized = False
     except Exception:
         authorized = False
 

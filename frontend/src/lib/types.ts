@@ -30,6 +30,7 @@ export interface StockTick {
   company_name?: string;
   sector?: string;
   pe_ratio?: number;
+  liquidity_depth?: number;
   price: number;
   anchor_price: number;
   base_price: number;

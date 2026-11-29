@@ -19,7 +19,12 @@ os.environ["SECRET_KEY"] = "test_only_unique_jwt_secret_key_for_pytest_suite_987
 os.environ["ADMIN_SECRET_KEY"] = "test_only_unique_admin_secret_key_for_pytest_5432"
 os.environ["STANDBY_SYNC_SECRET"] = "test_only_unique_standby_sync_secret_for_pytest_1234"
 
-from app.auth import admin_auth_limiter, student_code_limiter  # noqa: E402
+from app.auth import (  # noqa: E402
+    admin_auth_limiter,
+    student_code_limiter,
+    student_ip_limiter,
+    student_ip_reg_limiter,
+)
 from app.config import Settings, validate_security_settings  # noqa: E402
 from app.main import app, seed_initial_data  # noqa: E402
 from app.db import Base, engine  # noqa: E402
@@ -67,6 +72,8 @@ async def reset_db():
     admin_auth_limiter._failures.clear()
     admin_auth_limiter._global_failures.clear()
     student_code_limiter._failures.clear()
+    student_ip_reg_limiter._failures.clear()
+    student_ip_limiter._failures.clear()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
@@ -652,5 +659,165 @@ def test_ws_frame_auth_delta_ticks_cors_and_poll_cache():
             mws.send_json({"type": "auth", "token": "invalid.jwt.token"})
             err = mws.receive_json()
             assert err["event"] == "AUTH_EXPIRED"
+
+        # Multiple admin screens stay connected simultaneously & receive telemetry
+        with client.websocket_connect("/ws/admin") as ws1:
+            ws1.send_json({"type": "auth", "token": admin_jwt})
+            t1 = ws1.receive_json()
+            assert t1["event"] == "ADMIN_TELEMETRY"
+            with client.websocket_connect("/ws/admin") as ws2:
+                ws2.send_json({"type": "auth", "token": admin_jwt})
+                t2 = ws2.receive_json()
+                assert t2["event"] == "ADMIN_TELEMETRY"
+                ws1.send_json({"type": "ping"})
+                assert ws1.receive_json()["type"] == "pong"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_same_stock_orders_concurrent_code_login_and_auth_lockouts():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        admin_headers = {"X-Admin-Secret": ADMIN_TEST_KEY}
+
+        # Pre-register 1 student and issue 1 single-use code -> 5 simultaneous logins only admit ONE!
+        imp_single = await ac.post("/api/v1/admin/users/import-real", headers=admin_headers, json={
+            "participants": [{"email": "race.login@vitbhopal.ac.in", "registration_no": "25BCE20001"}],
+        })
+        assert imp_single.status_code == 200
+        single_code = imp_single.json()["issued_codes"][0]["login_code"]
+
+        race_logins = await asyncio.gather(*[
+            ac.post("/api/v1/auth/login", json={
+                "email": "race.login@vitbhopal.ac.in",
+                "registration_no": "25BCE20001",
+                "login_code": single_code,
+            })
+            for _ in range(5)
+        ])
+        assert [r.status_code for r in race_logins].count(200) == 1
+        assert [r.status_code for r in race_logins].count(401) == 4
+
+        # Blocker 6: Attacker guessing 5 wrong codes from one IP gets 429 on that IP, real phone on another IP works
+        imp_victim = await ac.post("/api/v1/admin/users/import-real", headers=admin_headers, json={
+            "participants": [{"email": "victim@vitbhopal.ac.in", "registration_no": "25BCE20002"}],
+        })
+        victim_code = imp_victim.json()["issued_codes"][0]["login_code"]
+        for _ in range(6):
+            bad = await ac.post(
+                "/api/v1/auth/login",
+                headers={"X-Real-IP": "203.0.113.10"},
+                json={"email": "victim@vitbhopal.ac.in", "registration_no": "25BCE20002", "login_code": "BAD999"},
+            )
+        assert bad.status_code == 429
+        victim_ok = await ac.post(
+            "/api/v1/auth/login",
+            headers={"X-Real-IP": "203.0.113.20"},
+            json={"email": "victim@vitbhopal.ac.in", "registration_no": "25BCE20002", "login_code": victim_code},
+        )
+        assert victim_ok.status_code == 200
+
+        # Blocker 5: After 5 wrong admin guesses trigger 429, correct admin key STILL succeeds
+        for i in range(6):
+            r = await ac.post(
+                "/api/v1/auth/admin-login",
+                headers={"X-Real-IP": "198.51.100.5"},
+                json={"secret_key": f"wrong-{i}"},
+            )
+        assert r.status_code == 429
+        valid_admin = await ac.post(
+            "/api/v1/auth/admin-login",
+            headers={"X-Real-IP": "198.51.100.5"},
+            json={"secret_key": ADMIN_TEST_KEY},
+        )
+        assert valid_admin.status_code == 200
+
+        # Medium Bug 3: 5 simultaneous BUY orders on the same stock serialize price impact cleanly
+        traders = []
+        for idx in range(5):
+            u = await _register_and_login(ac, f"group{idx}@vitbhopal.ac.in", f"25BCE2010{idx}")
+            traders.append(u["access_token"])
+
+        fills = await asyncio.gather(*[
+            ac.post(
+                "/api/v1/trade/order",
+                headers={"Authorization": f"Bearer {tok}"},
+                json={"symbol": "TMND", "action": "BUY", "quantity": 15, "client_order_id": f"sim-{i}"},
+            )
+            for i, tok in enumerate(traders)
+        ])
+        assert all(f.status_code == 200 for f in fills), [f.text for f in fills]
+        fill_prices = sorted(f.json()["execution_price"] for f in fills)
+        # All 5 fill prices must reflect incremental price impact, not the same frozen old quote
+        assert len(set(fill_prices)) == 5
+
+        # account_event_seq & candle gap backfill endpoint work cleanly
+        before_ticks = (await ac.get("/api/v1/market/ticks?since_seq=0")).json()
+        await ac.post("/api/v1/admin/topup", headers=admin_headers, json={"registration_no": "25BCE20100", "amount": 500.0})
+        after_ticks = (await ac.get("/api/v1/market/ticks?since_seq=0")).json()
+        assert after_ticks["account_event_seq"] > before_ticks["account_event_seq"]
+
+        candles_res = await ac.get("/api/v1/market/candles?since_ts=0")
+        assert candles_res.status_code == 200
+        assert len(candles_res.json()["candles"]["TMND"]) >= 10
+
+
+@pytest.mark.asyncio
+async def test_standby_replication_pruning_and_atomic_restore_failure():
+    from app.backup_manager import apply_snapshot_restore, write_pre_restore_backup
+    from app.db import AsyncSessionLocal
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        admin_headers = {"X-Admin-Secret": ADMIN_TEST_KEY}
+        sync_headers = {"X-Sync-Secret": SYNC_TEST_KEY}
+        await _register_and_login(ac, "rep.user@vitbhopal.ac.in", "25BCE30001")
+
+        snap = (await ac.get("/api/v1/system/snapshot", headers=admin_headers)).json()
+
+        # Standby ahead of primary by >5 ticks does NOT permanently reject ?replicate=true
+        snap["seq"] = 10
+        market_engine.seq = 500
+        backup_dir = Path(os.environ["BACKUP_DIR"])
+        for old_pre in backup_dir.glob("pre_restore_*.json"):
+            old_pre.unlink(missing_ok=True)
+
+        rep = await ac.post(
+            "/api/v1/system/restore?confirm=true&force=true&replicate=true",
+            headers=sync_headers,
+            json=snap,
+        )
+        assert rep.status_code == 200, rep.text
+        # Automated standby replication must NOT create pre_restore_*.json files on every cycle
+        assert len(list(backup_dir.glob("pre_restore_*.json"))) == 0
+
+        # Manual pre-restore backups are bounded to at most 5 files
+        async with AsyncSessionLocal() as db:
+            for _ in range(7):
+                await write_pre_restore_backup(db)
+        assert len(list(backup_dir.glob("pre_restore_*.json"))) <= 5
+
+        # Failed DB restore leaves live market_engine prices and is_market_open untouched
+        live_price_before = market_engine.stocks["TMND"].current_price
+        market_engine.is_market_open = True
+        bad_snap = (await ac.get("/api/v1/system/snapshot", headers=admin_headers)).json()
+        bad_snap["market_runtime"]["stocks"]["TMND"]["current_price"] = 99.00
+        # Inject duplicate primary key id into wallets to force DB flush/commit IntegrityError
+        if len(bad_snap["wallets"]) >= 1:
+            dup_w = dict(bad_snap["wallets"][0])
+            dup_w["user_id"] = "00000000-0000-0000-0000-000000000999"
+            bad_snap["users"].append({
+                **bad_snap["users"][0],
+                "id": "00000000-0000-0000-0000-000000000999",
+                "registration_no": "25BCE30999",
+                "email": "dup@vitbhopal.ac.in",
+            })
+            bad_snap["wallets"].append(dup_w)
+
+        async with AsyncSessionLocal() as db:
+            with pytest.raises(Exception):
+                await apply_snapshot_restore(db, bad_snap, allow_downgrade=True, backup_first=False)
+        assert market_engine.stocks["TMND"].current_price == live_price_before
+        assert market_engine.is_market_open is True
+        assert market_engine.is_restoring is False
 
 

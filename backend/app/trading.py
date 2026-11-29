@@ -17,6 +17,8 @@ settings = get_settings()
 
 # Per-user asyncio lock serializes concurrent clicks / topups / liquidations from the SAME user
 _user_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+# Per-symbol lock serializes price-discovery + AMM impact across simultaneous orders on the SAME ticker
+_symbol_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 _ledger_version: int = 0
 
@@ -143,7 +145,7 @@ async def execute_trade(
         raise HTTPException(status_code=400, detail=f"Quantity must be between 1 and {settings.MAX_SHARES_PER_STOCK}.")
     if symbol not in market_engine.stocks:
         raise HTTPException(status_code=404, detail=f"Ticker {symbol} not listed.")
-    if not market_engine.is_market_open:
+    if market_engine.is_restoring or not market_engine.is_market_open:
         raise HTTPException(status_code=503, detail="Market is temporarily paused by Admin.")
     if user.is_frozen:
         raise HTTPException(status_code=403, detail="Your trading account is frozen by Admin.")
@@ -176,14 +178,17 @@ async def execute_trade(
     order_rate_limiter.check_or_raise(user.id)
 
     async with _user_locks[user.id]:
-        return await _execute_trade_locked(
-            db=db,
-            user=user,
-            symbol=symbol,
-            action=action,
-            quantity=quantity,
-            client_order_id=client_order_id,
-        )
+        async with _symbol_locks[symbol]:
+            if market_engine.is_restoring or not market_engine.is_market_open:
+                raise HTTPException(status_code=503, detail="Market is temporarily paused by Admin.")
+            return await _execute_trade_locked(
+                db=db,
+                user=user,
+                symbol=symbol,
+                action=action,
+                quantity=quantity,
+                client_order_id=client_order_id,
+            )
 
 
 async def _execute_trade_locked(
@@ -525,6 +530,9 @@ async def run_short_squeeze_supervisor(db: AsyncSession) -> list[dict]:
                 "price": float(cur_price),
                 "pnl": float(pnl),
             })
+
+    if liquidations:
+        market_engine.bump_account_event()
 
     for liq in liquidations:
         await ws_manager.send_to_user(liq["user_id"], {

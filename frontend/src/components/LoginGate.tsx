@@ -31,6 +31,7 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
     try {
       const loginRes = await apiFetch<any>("/api/v1/auth/login", {
         method: "POST",
+        timeoutMs: 15000,
         body: JSON.stringify({
           email: email.trim(),
           registration_no: regNo.trim(),
@@ -38,7 +39,7 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
         }),
       });
       localStorage.setItem("genesis_token", loginRes.access_token);
-      const bootstrap = await apiFetch<any>("/api/v1/bootstrap");
+      const bootstrap = await apiFetch<any>("/api/v1/bootstrap", { timeoutMs: 15000 });
       hydrateBootstrap(bootstrap);
       toast.success(`Welcome to Floor, ${loginRes.user.registration_no}`);
       onSuccess();
