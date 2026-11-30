@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     # Default empty = same-origin only (no wildcard third-party site access)
     CORS_ORIGINS: str = ""
 
+    # Dedicated dummy demo user with default single-use access code (leaves 25DMY0001.. bots locked)
+    DUMMY_DEMO_EMAIL: str = "dummy@vitbhopal.ac.in"
+    DUMMY_DEMO_REG_NO: str = "25DMY0000"
+    DUMMY_DEFAULT_ACCESS_CODE: str = "DUMMY26"
+
     class Config:
         env_file = ".env"
         extra = "ignore"
