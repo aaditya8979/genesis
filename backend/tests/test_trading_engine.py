@@ -333,7 +333,7 @@ async def test_admin_topup_freeze_and_snapshot_restore():
         assert len(snap["market_runtime"]["stocks"]["TMND"]["candles"]) >= 360  # Recovery 40m (not capped to 120)
         real_snap_users = [u for u in snap["users"] if u.get("cohort") == "REAL"]
         assert len(real_snap_users) == 1
-        assert len(snap["users"]) == 151
+        assert len(snap["users"]) == 152
         assert any(t["client_order_id"] == "snap-tx-1" for t in snap["transactions"])
 
         # Bug 4: Unrelated JSON rejected with 400 WITHOUT wiping holdings
@@ -385,7 +385,7 @@ async def test_admin_topup_freeze_and_snapshot_restore():
 
         restore_res = await ac.post("/api/v1/system/restore", headers=admin_headers, json=snap)
         assert restore_res.status_code == 200
-        assert restore_res.json()["restored_users"] == 151
+        assert restore_res.json()["restored_users"] == 152
         assert restore_res.json()["restored_transactions"] >= 1
 
         restored_boot = (await ac.get("/api/v1/bootstrap", headers=headers)).json()
@@ -819,5 +819,66 @@ async def test_standby_replication_pruning_and_atomic_restore_failure():
         assert market_engine.stocks["TMND"].current_price == live_price_before
         assert market_engine.is_market_open is True
         assert market_engine.is_restoring is False
+
+
+@pytest.mark.asyncio
+async def test_dummy_demo_default_one_time_access_code():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        admin_headers = {"X-Admin-Secret": ADMIN_TEST_KEY}
+
+        # Wrong code for dummy demo username fails with 401
+        wrong = await ac.post("/api/v1/auth/login", json={
+            "email": "dummy@vitbhopal.ac.in",
+            "registration_no": "25DMY0000",
+            "login_code": "WRONG9",
+        })
+        assert wrong.status_code == 401
+
+        # Default one-time access code succeeds on first login and places user in DUMMY cohort
+        ok = await ac.post("/api/v1/auth/login", json={
+            "email": "dummy@vitbhopal.ac.in",
+            "registration_no": "25DMY0000",
+            "login_code": "DUMMY26",
+        })
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["user"]["registration_no"] == "25DMY0000"
+        assert ok.json()["user"]["cohort"] == "DUMMY"
+
+        # Default one-time code is consumed after first login (cannot be reused!)
+        reuse = await ac.post("/api/v1/auth/login", json={
+            "email": "dummy@vitbhopal.ac.in",
+            "registration_no": "25DMY0000",
+            "login_code": "DUMMY26",
+        })
+        assert reuse.status_code == 401
+
+        # Autonomous bots (25DMY0001) remain blocked even with DUMMY26
+        bot_attempt = await ac.post("/api/v1/auth/login", json={
+            "email": "sim.bot01@dummy.genesis2026.in",
+            "registration_no": "25DMY0001",
+            "login_code": "DUMMY26",
+        })
+        assert bot_attempt.status_code == 403
+
+        # Admin can issue a fresh 1-time code for 25DMY0000, while bots stay rejected
+        reissue = await ac.post("/api/v1/admin/user/25DMY0000/issue-code", headers=admin_headers)
+        assert reissue.status_code == 200
+        fresh_code = reissue.json()["login_code"]
+        relogin = await ac.post("/api/v1/auth/login", json={
+            "email": "dummy@vitbhopal.ac.in",
+            "registration_no": "25DMY0000",
+            "login_code": fresh_code,
+        })
+        assert relogin.status_code == 200
+
+        bot_issue = await ac.post("/api/v1/admin/user/25DMY0001/issue-code", headers=admin_headers)
+        assert bot_issue.status_code == 400
+
+        # Confirm 25DMY0000 stays isolated in DUMMY cohort and out of real_tally
+        tally = (await ac.get("/api/v1/admin/tally", headers=admin_headers)).json()
+        assert "25DMY0000" not in {p["registration_no"] for p in tally["real_tally"]}
+        assert "25DMY0000" in {p["registration_no"] for p in tally["dummy_tally"]}
+
 
 
