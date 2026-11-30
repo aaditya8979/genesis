@@ -48,7 +48,7 @@ export function WatchlistSidebar() {
     <section className="bg-[var(--tv-surface)] flex flex-col min-w-0 min-h-0 h-full overflow-hidden">
       {/* Header + Filters + Search */}
       <div className="px-3.5 pt-2.5 pb-2 border-b border-[var(--tv-border)] space-y-1.5 shrink-0">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <ListFilter className="w-3.5 h-3.5 text-[var(--tv-muted)]" strokeWidth={1.75} />
             <span className="text-xs font-semibold text-[var(--tv-text)]">Watchlist</span>
@@ -71,7 +71,7 @@ export function WatchlistSidebar() {
                 type="button"
                 title={mode.title}
                 onClick={() => setSortMode(mode.id)}
-                className={`px-2 py-0.5 rounded transition-colors ${
+                className={`px-2.5 py-1 sm:px-2 sm:py-0.5 rounded transition-colors ${
                   sortMode === mode.id
                     ? "bg-[var(--tv-elevated)] text-[#5689E8] font-semibold"
                     : "text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
@@ -93,7 +93,7 @@ export function WatchlistSidebar() {
             placeholder="Search symbol or sector..."
             aria-label="Filter watchlist"
             enterKeyHint="search"
-            className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-xs text-[var(--tv-text)] placeholder-[var(--tv-muted)] focus:outline-none focus:border-[#5689E8] transition-colors"
+            className="w-full pl-8 pr-7 py-2 sm:py-1.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-sm sm:text-xs text-[var(--tv-text)] placeholder-[var(--tv-muted)] focus:outline-none focus:border-[#5689E8] transition-colors"
           />
           {query && (
             <button
@@ -126,7 +126,7 @@ export function WatchlistSidebar() {
                 key={st.symbol}
                 type="button"
                 onClick={() => setSelectedSymbol(st.symbol)}
-                className={`w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2.5 text-left transition-colors ${
+                className={`w-full px-2.5 py-2.5 sm:py-2 rounded-lg flex items-center justify-between gap-2 text-left transition-colors ${
                   isSelected
                     ? "bg-[var(--tv-elevated)] ring-1 ring-[#5689E8]/50"
                     : "hover:bg-[var(--tv-elevated)]/55"

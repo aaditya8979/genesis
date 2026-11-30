@@ -9,6 +9,7 @@ import {
   Flag,
   GripVertical,
   Layers,
+  ListFilter,
   LogOut,
   Magnet,
   Maximize2,
@@ -17,6 +18,7 @@ import {
   Newspaper,
   Radio,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
   TrendingUp,
   Wallet,
@@ -72,6 +74,7 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
   const theme = useResolvedTheme();
 
   const [subView, setSubView] = useState<"FLOOR" | "PORTFOLIO">("FLOOR");
+  const [mobilePane, setMobilePane] = useState<"CHART" | "WATCHLIST" | "TRADE">("CHART");
   const [showFeedDrawer, setShowFeedDrawer] = useState(false);
   const [isDraggingDivider, setIsDraggingDivider] = useState(false);
 
@@ -221,6 +224,8 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
 
   const user = useMarketStore((s) => s.user);
   const portfolio = useMarketStore((s) => s.portfolio);
+  const selectedSymbol = useMarketStore((s) => s.selectedSymbol);
+  const selectedStock = useMarketStore((s) => s.stocks[s.selectedSymbol]);
   const setSelectedSymbol = useMarketStore((s) => s.setSelectedSymbol);
   const timeframeSec = useMarketStore((s) => s.timeframeSec);
   const setTimeframeSec = useMarketStore((s) => s.setTimeframeSec);
@@ -247,12 +252,12 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
 
   return (
     <div className="min-h-[100dvh] lg:h-[100dvh] bg-[var(--tv-bg)] text-[var(--tv-text)] flex flex-col overflow-x-hidden lg:overflow-hidden">
-      {/* Top Navigation (responsive two-row wrap on mobile so Cash & Sign Out never clip off screen) */}
-      <header className="bg-[var(--tv-surface)] border-b border-[var(--tv-border)] px-3 lg:px-4 py-1.5 lg:py-0 lg:h-11 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 shrink-0">
-        <div className="flex items-center gap-2 lg:gap-3 shrink-0 order-1">
+      {/* Top Navigation */}
+      <header className="h-11 bg-[var(--tv-surface)] border-b border-[var(--tv-border)] px-2.5 sm:px-3 lg:px-4 flex items-center justify-between gap-2 lg:gap-3 shrink-0">
+        <div className="flex items-center gap-2 lg:gap-3 shrink-0 min-w-0">
           {/* Brand */}
-          <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-md bg-[var(--tv-elevated)] border border-[var(--tv-border)] flex items-center justify-center text-[#5689E8]">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <div className="w-6 h-6 rounded-md bg-[var(--tv-elevated)] border border-[var(--tv-border)] flex items-center justify-center text-[#5689E8] shrink-0">
               <TrendingUp className="w-3.5 h-3.5" strokeWidth={2} />
             </div>
             <span className="text-xs font-bold tracking-wider uppercase text-[var(--tv-text)]">
@@ -263,14 +268,12 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
             </span>
           </div>
 
-          <div className="hidden lg:block h-4 w-px bg-[var(--tv-border)]" />
-        </div>
+          <div className="hidden md:block h-4 w-px bg-[var(--tv-border)]" />
 
-        {/* Navigation + Timeframes (wraps to compact second strip on narrow mobile, inline on lg+) */}
-        <div className="flex items-center gap-2 lg:gap-3 w-full lg:w-auto lg:flex-1 order-3 lg:order-2 overflow-x-auto scroller">
+          {/* Primary Navigation (Tablet/Desktop; Mobile uses fixed bottom bar) */}
           <nav
             aria-label="Primary sections"
-            className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-xs font-medium shrink-0"
+            className="hidden md:flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-xs font-medium"
           >
             <button
               type="button"
@@ -303,8 +306,9 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
             </button>
           </nav>
 
+          {/* Timeframes (Desktop Top Bar; Mobile/Tablet use Chart Header pills) */}
           {subView === "FLOOR" && (
-            <div className="flex items-center gap-0.5 pl-2.5 border-l border-[var(--tv-border)] shrink-0">
+            <div className="hidden lg:flex items-center gap-0.5 pl-2.5 border-l border-[var(--tv-border)]">
               {TIMEFRAMES.map((tf) => {
                 const active = timeframeSec === tf.sec;
                 return (
@@ -334,42 +338,46 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
           </span>
         </div>
 
-        {/* Account Balances (Cash & Sign Out ALWAYS visible on screen including mobile) + Status + Actions */}
-        <div className="flex items-center gap-2 lg:gap-3 text-xs shrink-0 order-2 lg:order-3">
+        {/* Account Balances + Status + Actions */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 lg:gap-3 text-xs shrink-0">
           <div className="flex items-center gap-2 sm:gap-3">
             <div
               title="Available free cash for buying or short collateral"
-              className="flex items-center gap-1"
+              className="hidden lg:flex items-center gap-1.5"
             >
-              <Wallet className="w-3.5 h-3.5 text-[var(--tv-muted)] hidden sm:inline" strokeWidth={1.75} />
-              <span className="text-[10px] sm:text-[11px] text-[var(--tv-muted)]">Cash</span>
-              <span className="font-mono text-[11px] sm:text-xs font-semibold text-[var(--tv-text)] tabular-nums">
-                ₹{cashBalance.toLocaleString("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+              <Wallet className="w-3.5 h-3.5 text-[var(--tv-muted)]" strokeWidth={1.75} />
+              <span className="text-[11px] text-[var(--tv-muted)]">Cash</span>
+              <span className="font-mono font-semibold text-[var(--tv-text)] tabular-nums">
+                ₹{cashBalance.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             </div>
 
             <div
               title="Total Net Worth (Cash + Long Equity + Short Escrow + Unrealized P&L)"
-              className="hidden sm:flex items-baseline gap-1.5"
+              className="flex items-baseline gap-1 sm:gap-1.5"
             >
               <span className="text-[11px] text-[var(--tv-muted)] hidden md:inline">Equity</span>
-              <span className="font-mono font-semibold text-[var(--tv-text)] tabular-nums">
+              <span className="font-mono font-semibold text-[var(--tv-text)] tabular-nums sm:hidden text-[11px]">
+                ₹{Math.round(netWorth).toLocaleString("en-IN")}
+              </span>
+              <span className="font-mono font-semibold text-[var(--tv-text)] tabular-nums hidden sm:inline">
                 ₹{netWorth.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
               <span
-                className={`font-mono text-[11px] font-semibold tabular-nums ${
+                className={`font-mono text-[10px] sm:text-[11px] font-semibold tabular-nums ${
                   totalReturn >= 0 ? "text-[#12A88F]" : "text-[#DC4C5A]"
                 }`}
               >
                 {totalReturn >= 0 ? "+" : ""}
-                {returnPct.toFixed(2)}%
+                {returnPct.toFixed(1)}
+                <span className="hidden sm:inline">{returnPct.toFixed(2).slice(-1)}</span>%
               </span>
             </div>
           </div>
 
           <div className="h-4 w-px bg-[var(--tv-border)] hidden sm:block" />
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5 sm:gap-1">
             <div
               title={
                 connectionMode === "LIVE_WSS"
@@ -386,7 +394,7 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
                   : "bg-[#DC4C5A]/10 text-[#DC4C5A] border-[#DC4C5A]/25"
               }`}
             >
-              <Radio className="w-3 h-3" strokeWidth={2} />
+              <Radio className="w-2.5 h-2.5 sm:w-3 sm:h-3" strokeWidth={2} />
               <span>
                 {connectionMode === "LIVE_WSS"
                   ? "LIVE"
@@ -407,7 +415,7 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
               onClick={() => toggleColorScheme()}
               title={theme === "dark" ? "Switch to Light Theme" : "Switch to Dark Theme"}
               aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-              className="p-1.5 rounded-md hover:bg-[var(--tv-elevated)] text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
+              className="p-1 sm:p-1.5 rounded-md hover:bg-[var(--tv-elevated)] text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
             >
               {theme === "dark" ? (
                 <Sun className="w-4 h-4" strokeWidth={1.75} />
@@ -434,7 +442,7 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
               }}
               title="Sign Out"
               aria-label="Sign Out"
-              className="p-1.5 rounded-md hover:bg-[var(--tv-elevated)] text-[var(--tv-muted)] hover:text-[#DC4C5A] transition-colors"
+              className="p-1 sm:p-1.5 rounded-md hover:bg-[var(--tv-elevated)] text-[var(--tv-muted)] hover:text-[#DC4C5A] transition-colors"
             >
               <LogOut className="w-4 h-4" strokeWidth={1.75} />
             </button>
@@ -506,13 +514,14 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
           onOpenTickerInFloor={(sym) => {
             setSelectedSymbol(sym);
             setSubView("FLOOR");
+            setMobilePane("CHART");
           }}
         />
       ) : (
         <main
           ref={mainRef}
           style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}
-          className="flex-1 grid terminal-workspace-grid min-w-0 min-h-0"
+          className="flex-1 grid terminal-workspace-grid min-w-0 min-h-0 pb-14 md:pb-0"
         >
           {/* Left Chart Tools Rail */}
           <nav
@@ -607,9 +616,13 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
             </button>
           </nav>
 
-          {/* Center Stage: Adaptive Candlestick Chart + Positions/Order History (on mobile flattened so Order Ticket sits right under Chart) */}
-          <div className="contents lg:flex lg:flex-col min-w-0 min-h-0">
-            <div className="order-1 lg:order-none h-[260px] sm:h-[320px] lg:h-auto lg:flex-1 lg:min-h-[240px] min-w-0">
+          {/* Center Stage: Adaptive Candlestick Chart + Positions/Order History */}
+          <div
+            className={`${
+              mobilePane === "CHART" ? "flex" : "hidden"
+            } md:flex flex-col min-w-0 min-h-0`}
+          >
+            <div className="h-[340px] sm:h-[380px] md:h-[360px] lg:h-auto lg:flex-1 lg:min-h-[240px] min-w-0">
               <CandlestickChart />
             </div>
             <HoldingsBlotter />
@@ -648,12 +661,52 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
             </span>
           </div>
 
-          {/* Right Workspace: Responsive Watchlist + Order Ticket (on mobile Order Ticket sits right under Chart above Watchlist) */}
-          <aside className="contents lg:flex lg:flex-col min-w-0 min-h-0 bg-[var(--tv-surface)] lg:overflow-hidden">
-            <div className="order-3 lg:order-none border-t lg:border-t-0 min-h-[240px] max-h-[340px] lg:max-h-none lg:flex-1 lg:min-h-[150px] min-w-0 overflow-hidden">
-              <WatchlistSidebar />
+          {/* Right Workspace: Responsive Watchlist + Order Ticket */}
+          <aside
+            className={`${
+              mobilePane === "WATCHLIST" || mobilePane === "TRADE" ? "grid" : "hidden"
+            } md:grid border-t md:border-t border-[var(--tv-border)] lg:border-t-0 grid-cols-1 md:grid-cols-2 lg:flex lg:flex-col min-w-0 min-h-0 bg-[var(--tv-surface)] lg:overflow-hidden`}
+          >
+            <div
+              className={`${
+                mobilePane === "WATCHLIST" ? "flex flex-col h-[calc(100dvh-130px)]" : "hidden"
+              } md:block md:h-[420px] lg:h-auto lg:flex-1 lg:min-h-[150px] min-w-0 overflow-hidden`}
+            >
+              <div className="flex-1 min-h-0 h-full overflow-hidden">
+                <WatchlistSidebar />
+              </div>
+              <div className="md:hidden px-3 py-2 border-t border-[var(--tv-border)] bg-[var(--tv-bg)] flex items-center justify-between gap-2 shrink-0">
+                <div className="min-w-0">
+                  <div className="text-xs font-mono font-bold text-[var(--tv-text)] truncate">
+                    {selectedSymbol} · ₹{(selectedStock?.price ?? 0).toFixed(2)}
+                  </div>
+                  <div className="text-[10px] text-[var(--tv-muted)] truncate">
+                    {selectedStock?.company_name || "Selected equity"}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setMobilePane("CHART")}
+                    className="px-2.5 py-1.5 rounded-md bg-[var(--tv-surface)] border border-[var(--tv-border)] text-[11px] font-medium text-[var(--tv-text)]"
+                  >
+                    Chart
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMobilePane("TRADE")}
+                    className="px-2.5 py-1.5 rounded-md bg-[#2962FF] text-white text-[11px] font-semibold"
+                  >
+                    Trade
+                  </button>
+                </div>
+              </div>
             </div>
-            <div className="order-2 lg:order-none min-w-0 lg:shrink-0 lg:max-h-[calc(100%-150px)] lg:flex lg:flex-col lg:min-h-0">
+            <div
+              className={`${
+                mobilePane === "TRADE" ? "flex flex-col min-h-[calc(100dvh-130px)]" : "hidden"
+              } md:flex md:flex-col md:h-[420px] lg:h-auto min-w-0 lg:shrink-0 lg:max-h-[calc(100%-150px)] lg:min-h-0`}
+            >
               <ExecutionDock />
             </div>
           </aside>
@@ -722,6 +775,71 @@ export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
           </aside>
         </main>
       )}
+
+      {/* Mobile Bottom Navigation Bar (< md only; hidden on tablet & desktop) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-[var(--tv-surface)] border-t border-[var(--tv-border)] grid grid-cols-4 text-[11px] font-medium"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setSubView("FLOOR");
+            setMobilePane("CHART");
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
+            subView === "FLOOR" && mobilePane === "CHART"
+              ? "text-[#5689E8] font-semibold"
+              : "text-[var(--tv-muted)]"
+          }`}
+        >
+          <TrendingUp className="w-4 h-4" strokeWidth={1.75} />
+          <span>Chart</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setSubView("FLOOR");
+            setMobilePane("WATCHLIST");
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
+            subView === "FLOOR" && mobilePane === "WATCHLIST"
+              ? "text-[#5689E8] font-semibold"
+              : "text-[var(--tv-muted)]"
+          }`}
+        >
+          <ListFilter className="w-4 h-4" strokeWidth={1.75} />
+          <span>Watchlist</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setSubView("FLOOR");
+            setMobilePane("TRADE");
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
+            subView === "FLOOR" && mobilePane === "TRADE"
+              ? "text-[#5689E8] font-semibold"
+              : "text-[var(--tv-muted)]"
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4" strokeWidth={1.75} />
+          <span>Trade</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubView("PORTFOLIO")}
+          className={`relative flex flex-col items-center justify-center gap-0.5 transition-colors ${
+            subView === "PORTFOLIO" ? "text-[#5689E8] font-semibold" : "text-[var(--tv-muted)]"
+          }`}
+        >
+          <Briefcase className="w-4 h-4" strokeWidth={1.75} />
+          <span>Portfolio{holdingsCount > 0 ? ` (${holdingsCount})` : ""}</span>
+        </button>
+      </nav>
     </div>
   );
 }

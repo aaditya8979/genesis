@@ -99,7 +99,7 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 bg-black/65"
       />
-      <div className="relative z-10 w-full max-w-md bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-2xl p-7 shadow-2xl">
+      <div className="relative z-10 w-full max-w-md bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-2xl p-5 sm:p-7 shadow-2xl">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-[#2962FF]/15 border border-[#2962FF]/35 flex items-center justify-center text-[#2962FF]">
@@ -196,7 +196,7 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               aria-invalid={errorMsg ? "true" : "false"}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-base sm:text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
             />
             <span className="field-error text-xs text-[#F23645] mt-1">
               Enter a valid email address (e.g., student@vitbhopal.ac.in).
@@ -222,7 +222,7 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
               placeholder="25BCE10421"
               value={regNo}
               onChange={(e) => setRegNo(e.target.value.toUpperCase())}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-base sm:text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
             />
             <span className="field-error text-xs text-[#F23645] mt-1">
               Registration number must be at least 4 characters.
@@ -250,7 +250,7 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
               placeholder={activeTestCode ? `Enter ${activeTestCode}` : "6-char code from check-in desk"}
               value={loginCode}
               onChange={(e) => setLoginCode(e.target.value.toUpperCase())}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors tracking-widest"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-base sm:text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors tracking-widest"
             />
             <span className="field-error text-xs text-[#F23645] mt-1">
               Enter the single-use access code issued by the organizer desk.
@@ -277,7 +277,7 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
           </button>
         </form>
 
-        <div className="mt-6 pt-5 border-t border-[var(--tv-border)] flex items-center justify-between text-xs text-[var(--tv-muted)]">
+        <div className="mt-6 pt-5 border-t border-[var(--tv-border)] flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs text-[var(--tv-muted)]">
           <div className="flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-[#089981]" />
             <span>Port 443 Live · Instant Auto-Sync</span>

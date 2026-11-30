@@ -283,7 +283,7 @@ export function ExecutionDock() {
   return (
     <section className="bg-[var(--tv-surface)] border-t md:border-t-0 md:border-l lg:border-l-0 lg:border-t border-[var(--tv-border)] flex flex-col min-w-0 min-h-0 h-full lg:h-auto lg:max-h-full">
       {/* Compact Selected-Stock Header */}
-      <div className="px-3.5 pt-2.5 pb-2 border-b border-[var(--tv-border)] shrink-0">
+      <div className="px-3 sm:px-3.5 py-2 sm:pt-2.5 sm:pb-2 border-b border-[var(--tv-border)] shrink-0">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <CompanyIcon
@@ -337,7 +337,7 @@ export function ExecutionDock() {
         </div>
 
         {/* 30s Order Pressure Meter */}
-        <div className="mt-2">
+        <div className="mt-1.5 sm:mt-2">
           <div className="flex items-center justify-between text-[10px] font-mono tabular-nums mb-1">
             <span
               title="Shares bought over the last 30 seconds — strong buying pushes price up"
@@ -377,7 +377,7 @@ export function ExecutionDock() {
           id="tab-trade"
           aria-selected={panelTab === "TRADE"}
           onClick={() => setPanelTab("TRADE")}
-          className="py-1.5 flex items-center justify-center gap-1.5 text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
+          className="py-2 sm:py-1.5 flex items-center justify-center gap-1.5 text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
         >
           <SlidersHorizontal className="w-3.5 h-3.5" strokeWidth={1.75} />
           <span>Order Ticket</span>
@@ -388,7 +388,7 @@ export function ExecutionDock() {
           id="tab-stats"
           aria-selected={panelTab === "STATS"}
           onClick={() => setPanelTab("STATS")}
-          className="py-1.5 flex items-center justify-center gap-1.5 text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
+          className="py-2 sm:py-1.5 flex items-center justify-center gap-1.5 text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
         >
           <BarChart3 className="w-3.5 h-3.5" strokeWidth={1.75} />
           <span>Key Stats</span>
@@ -402,7 +402,7 @@ export function ExecutionDock() {
           role="tabpanel"
           aria-labelledby="tab-trade"
           hidden={panelTab !== "TRADE"}
-          className="p-3 space-y-2"
+          className="p-2 sm:p-3 space-y-1 sm:space-y-2"
         >
           {/* 4 Distinct Trading Action States */}
           <div className="space-y-1">
@@ -416,7 +416,7 @@ export function ExecutionDock() {
                     type="button"
                     title={meta.hint}
                     onClick={() => setTab(side)}
-                    className={`py-1 rounded-md text-[11px] font-semibold tracking-wide transition-colors ${
+                    className={`py-1.5 sm:py-1 rounded-md text-xs sm:text-[11px] font-semibold tracking-wide transition-colors ${
                       active
                         ? meta.tabActiveClass
                         : "text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)]"
@@ -448,7 +448,7 @@ export function ExecutionDock() {
                 onClick={() => setClampedQty((qty || 1) - 1)}
                 disabled={qty <= 1}
                 aria-label="Decrease quantity"
-                className="px-3 py-1 text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] disabled:opacity-35 transition-colors"
+                className="px-3.5 sm:px-3 py-1.5 sm:py-1 text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] disabled:opacity-35 transition-colors"
               >
                 <Minus className="w-3.5 h-3.5" strokeWidth={1.75} />
               </button>
@@ -465,27 +465,27 @@ export function ExecutionDock() {
                   else if (parsedQty > 40) setQtyText("40");
                   else setQtyText(String(Math.floor(parsedQty)));
                 }}
-                className="w-full py-1 bg-transparent font-mono text-sm font-semibold text-center text-[var(--tv-text)] tabular-nums focus:outline-none"
+                className="w-full py-1.5 sm:py-1 bg-transparent font-mono text-base sm:text-sm font-semibold text-center text-[var(--tv-text)] tabular-nums focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => setClampedQty((qty || 0) + 1)}
                 disabled={qty >= 40}
                 aria-label="Increase quantity"
-                className="px-3 py-1 text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] disabled:opacity-35 transition-colors"
+                className="px-3.5 sm:px-3 py-1.5 sm:py-1 text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] disabled:opacity-35 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
               </button>
             </div>
 
-            <div className="grid grid-cols-4 gap-1.5 mt-1.5">
+            <div className="grid grid-cols-4 gap-1.5 mt-1 sm:mt-1.5">
               {[0.25, 0.5, 0.75, 1.0].map((pct) => (
                 <button
                   key={pct}
                   type="button"
                   disabled={maxAllowedQty <= 0}
                   onClick={() => applyPct(pct)}
-                  className="py-1 rounded-md bg-[var(--tv-bg)] hover:bg-[var(--tv-elevated)] border border-[var(--tv-border)] text-[10px] font-mono font-medium text-[var(--tv-muted)] hover:text-[var(--tv-text)] disabled:opacity-35 transition-colors"
+                  className="py-1.5 sm:py-1 rounded-md bg-[var(--tv-bg)] hover:bg-[var(--tv-elevated)] border border-[var(--tv-border)] text-xs sm:text-[10px] font-mono font-medium text-[var(--tv-muted)] hover:text-[var(--tv-text)] disabled:opacity-35 transition-colors"
                 >
                   {pct === 1.0 ? "MAX" : `${pct * 100}%`}
                 </button>
@@ -611,7 +611,7 @@ export function ExecutionDock() {
             type="button"
             disabled={submitting || !isMarketOpen || isFrozen || Boolean(validationError)}
             onClick={handleSubmit}
-            className={`w-full py-2 rounded-lg font-semibold text-xs tracking-wide text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${actionMeta.submitClass}`}
+            className={`w-full py-2.5 sm:py-2 rounded-lg font-semibold text-sm sm:text-xs tracking-wide text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${actionMeta.submitClass}`}
           >
             {submitting
               ? "Executing Order..."

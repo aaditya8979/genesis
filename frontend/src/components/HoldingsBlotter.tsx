@@ -149,7 +149,7 @@ export function HoldingsBlotter() {
           tabIndex={0}
           role="region"
           aria-label="Portfolio holdings and orders"
-          className="overflow-auto scroller max-h-[132px] xl:max-h-[164px] 2xl:max-h-[188px] bg-[var(--tv-bg)]"
+          className="overflow-auto scroller max-h-[210px] sm:max-h-[104px] lg:max-h-[132px] xl:max-h-[164px] 2xl:max-h-[188px] bg-[var(--tv-bg)]"
         >
           {activeTab === "POSITIONS" ? (
             holdings.length === 0 ? (
@@ -163,7 +163,74 @@ export function HoldingsBlotter() {
                 </p>
               </div>
             ) : (
-              <table className="w-full text-left border-separate border-spacing-0 text-xs">
+              <>
+                {/* Mobile Card List (< sm) */}
+                <div className="sm:hidden divide-y divide-[var(--tv-border)]/60">
+                  {holdings.map((h) => {
+                    const key = `${h.symbol}-${h.position_type}`;
+                    const info = stocks[h.symbol];
+                    const isProfit = h.unrealized_pnl >= 0;
+                    const exitLabel = h.position_type === "LONG" ? "Sell" : "Cover";
+                    return (
+                      <div key={key} className="p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedSymbol(h.symbol)}
+                            className="flex items-center gap-2 text-left min-w-0"
+                          >
+                            <CompanyIcon
+                              symbol={h.symbol}
+                              companyName={info?.company_name}
+                              sector={info?.sector}
+                              size="sm"
+                            />
+                            <span className="font-mono font-bold text-xs text-[var(--tv-text)]">{h.symbol}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                h.position_type === "LONG"
+                                  ? "bg-[#12A88F]/12 text-[#12A88F]"
+                                  : "bg-[#D99A38]/12 text-[#D99A38]"
+                              }`}
+                            >
+                              {h.position_type}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={exitingKey === key}
+                            onClick={() => handleQuickExit(h)}
+                            title={`${exitLabel} all ${h.quantity} shares of ${h.symbol}`}
+                            className="px-2.5 py-1 rounded-md bg-[var(--tv-surface)] border border-[var(--tv-border)] hover:border-[#DC4C5A] hover:bg-[#DC4C5A] hover:text-white text-[11px] font-medium text-[var(--tv-text)] transition-colors disabled:opacity-50 shrink-0"
+                          >
+                            {exitingKey === key ? "Closing..." : "Close"}
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 text-[11px] font-mono tabular-nums">
+                          <div>
+                            <span className="text-[10px] text-[var(--tv-muted)] block">Qty · Entry</span>
+                            <span className="text-[var(--tv-text)]">
+                              {h.quantity} @ ₹{h.avg_entry_price.toFixed(2)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-[var(--tv-muted)] block">Last</span>
+                            <span className="text-[var(--tv-text)]">₹{h.current_price.toFixed(2)}</span>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-[10px] text-[var(--tv-muted)] block">Unrealized</span>
+                            <span className={`font-semibold ${isProfit ? "text-[#12A88F]" : "text-[#DC4C5A]"}`}>
+                              {isProfit ? "+" : ""}₹{h.unrealized_pnl.toFixed(2)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop & Tablet Table (sm+) */}
+                <table className="hidden sm:table w-full text-left border-separate border-spacing-0 text-xs">
                 <thead className="sticky top-0 z-10 bg-[var(--tv-surface)] text-[10px] uppercase tracking-wider text-[var(--tv-muted)]">
                   <tr>
                     <th className="py-2 px-4 border-b border-[var(--tv-border)] font-medium">Company</th>
@@ -260,6 +327,7 @@ export function HoldingsBlotter() {
                   })}
                 </tbody>
               </table>
+              </>
             )
           ) : transactions.length === 0 ? (
             <div className="px-4 py-5 flex flex-col items-center justify-center text-center gap-1">
@@ -272,7 +340,68 @@ export function HoldingsBlotter() {
               </p>
             </div>
           ) : (
-            <table className="w-full text-left border-separate border-spacing-0 text-xs">
+            <>
+              {/* Mobile Order History Cards (< sm) */}
+              <div className="sm:hidden divide-y divide-[var(--tv-border)]/60">
+                {transactions.map((t) => {
+                  const info = stocks[t.symbol];
+                  return (
+                    <div key={t.id} className="p-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSymbol(t.symbol)}
+                          className="flex items-center gap-2 text-left min-w-0"
+                        >
+                          <CompanyIcon
+                            symbol={t.symbol}
+                            companyName={info?.company_name}
+                            sector={info?.sector}
+                            size="sm"
+                          />
+                          <span className="font-mono font-bold text-xs text-[var(--tv-text)]">{t.symbol}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono font-semibold text-[10px] ${getActionBadgeClass(
+                              t.action
+                            )}`}
+                          >
+                            {t.action}
+                          </span>
+                        </button>
+                        <span className="font-mono text-[10px] text-[var(--tv-muted)] tabular-nums shrink-0">
+                          {new Date(t.created_at).toLocaleTimeString("en-IN", {
+                            hour12: false,
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            second: "2-digit",
+                          })}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                        <span className="text-[var(--tv-text)]">
+                          {t.quantity} @ ₹{t.execution_price.toFixed(2)}
+                        </span>
+                        <span
+                          className={
+                            t.realized_pnl > 0
+                              ? "text-[#12A88F] font-semibold"
+                              : t.realized_pnl < 0
+                              ? "text-[#DC4C5A] font-semibold"
+                              : "text-[var(--tv-muted)]"
+                          }
+                        >
+                          {t.realized_pnl !== 0
+                            ? `${t.realized_pnl > 0 ? "+" : ""}₹${t.realized_pnl.toFixed(2)}`
+                            : `₹${t.total_amount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop & Tablet Table (sm+) */}
+              <table className="hidden sm:table w-full text-left border-separate border-spacing-0 text-xs">
               <thead className="sticky top-0 z-10 bg-[var(--tv-surface)] text-[10px] uppercase tracking-wider text-[var(--tv-muted)]">
                 <tr>
                   <th className="py-2 px-4 border-b border-[var(--tv-border)] font-medium">Time</th>
@@ -349,6 +478,7 @@ export function HoldingsBlotter() {
                 })}
               </tbody>
             </table>
+            </>
           )}
         </div>
       )}
