@@ -337,6 +337,10 @@ async def seed_initial_data() -> None:
         market_engine.mark_dirty()
 
         # Reclassify synthetic bot/stress registration prefixes ONLY (Bug 10: never use email prefix rules!)
+        dummy_demo_reg = (settings.DUMMY_DEMO_REG_NO or "").strip().upper()
+        dummy_demo_email = (settings.DUMMY_DEMO_EMAIL or "").strip().lower()
+        dummy_demo_code = (settings.DUMMY_DEFAULT_ACCESS_CODE or "").strip().upper()
+
         all_users_res = await db.execute(select(User))
         existing_regs: set[str] = set()
         for existing_u in all_users_res.scalars().all():
@@ -345,8 +349,33 @@ async def seed_initial_data() -> None:
                 existing_u.registration_no.startswith("25STR")
                 or existing_u.registration_no.startswith("25DMY")
                 or existing_u.registration_no == "24BCE9001"
+                or (dummy_demo_reg and existing_u.registration_no == dummy_demo_reg)
             ):
                 existing_u.cohort = "DUMMY"
+
+        # Seed dedicated dummy demo user with its default one-time access code (isolated in DUMMY cohort)
+        if dummy_demo_reg and dummy_demo_email and dummy_demo_code and dummy_demo_reg not in existing_regs:
+            demo_user = User(
+                email=dummy_demo_email,
+                registration_no=dummy_demo_reg,
+                full_name="Dummy Demo Trader",
+                role="PARTICIPANT",
+                cohort="DUMMY",
+                status="APPROVED",
+                is_frozen=False,
+                login_code_hash=hash_login_code(dummy_demo_code),
+                login_code_issued_at=datetime.now(timezone.utc),
+            )
+            db.add(demo_user)
+            await db.flush()
+            db.add(Wallet(
+                user_id=demo_user.id,
+                cash_balance=d2(settings.STARTING_CASH),
+                collateral_locked=Decimal("0.00"),
+                total_credited=d2(settings.STARTING_CASH),
+                topup_count=0,
+            ))
+            existing_regs.add(dummy_demo_reg)
 
         # Seed 150 realistic Dummy Simulation Bots isolated in DUMMY cohort (idempotent on existing DBs)
         if f"25DMY{len(DUMMY_ROSTER_NAMES):04d}" not in existing_regs and existing_stocks:
@@ -734,7 +763,14 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
             status_code=403,
             detail="Not on the pre-registered participant list. Ask the organizer desk to register your account.",
         )
-    if user.cohort != "REAL" or user.role != "PARTICIPANT":
+    dummy_demo_reg = (settings.DUMMY_DEMO_REG_NO or "").strip().upper()
+    is_configured_dummy_demo = (
+        user.cohort == "DUMMY"
+        and user.role == "PARTICIPANT"
+        and bool((settings.DUMMY_DEFAULT_ACCESS_CODE or "").strip())
+        and user.registration_no == dummy_demo_reg
+    )
+    if (user.cohort != "REAL" and not is_configured_dummy_demo) or user.role != "PARTICIPANT":
         _record_login_failure()
         raise HTTPException(
             status_code=403,
@@ -805,6 +841,7 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
             "email": locked_user.email,
             "registration_no": locked_user.registration_no,
             "full_name": locked_user.full_name,
+            "cohort": locked_user.cohort,
             "role": "PARTICIPANT",
             "is_frozen": locked_user.is_frozen,
         },
@@ -1070,8 +1107,12 @@ async def admin_issue_login_code(reg_no: str, _admin=Depends(verify_admin), db: 
     user = (await db.execute(select(User).where(User.registration_no == clean_reg))).scalar_one_or_none()
     if user is None:
         raise HTTPException(status_code=404, detail=f"Student {clean_reg} not found")
-    if user.cohort != "REAL" or user.role != "PARTICIPANT":
-        raise HTTPException(status_code=400, detail="One-time codes can only be issued for REAL participants")
+    dummy_demo_reg = (settings.DUMMY_DEMO_REG_NO or "").strip().upper()
+    is_demo_dummy = user.cohort == "DUMMY" and (
+        user.registration_no == dummy_demo_reg or not user.email.endswith("@dummy.genesis2026.in")
+    )
+    if (user.cohort != "REAL" and not is_demo_dummy) or user.role != "PARTICIPANT":
+        raise HTTPException(status_code=400, detail="One-time codes cannot be issued for autonomous market bots")
 
     raw_code = generate_one_time_code()
     user.login_code_hash = hash_login_code(raw_code)

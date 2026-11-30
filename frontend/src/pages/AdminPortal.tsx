@@ -1073,7 +1073,8 @@ export function AdminPortal({ onBackTerminal }: Props) {
                     Net: ₹{lookedUpUser.portfolio.net_worth.toLocaleString("en-IN")}
                   </span>
                 </div>
-                {lookedUpUser.user.cohort === "REAL" && (
+                {(lookedUpUser.user.cohort === "REAL" ||
+                  !String(lookedUpUser.user.email || "").endsWith("@dummy.genesis2026.in")) && (
                   <div className="pt-1.5 flex items-center justify-between gap-2 border-t border-[var(--tv-border)]/60">
                     <button
                       type="button"
@@ -1542,7 +1543,8 @@ export function AdminPortal({ onBackTerminal }: Props) {
                           >
                             +₹5k
                           </button>
-                          {cohort === "REAL" && (
+                          {(cohort === "REAL" ||
+                            !String(p.email || "").endsWith("@dummy.genesis2026.in")) && (
                             <button
                               type="button"
                               onClick={() => handleIssueCode(p.registration_no)}
