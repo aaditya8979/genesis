@@ -201,8 +201,14 @@ async def build_full_snapshot(db: AsyncSession, incremental_tx: bool = True) -> 
                 "cohort": getattr(u, "cohort", "REAL") or "REAL",
                 "status": u.status,
                 "is_frozen": u.is_frozen,
+                "is_semi_admin": bool(getattr(u, "is_semi_admin", False)),
+                "semi_admin_code_hash": getattr(u, "semi_admin_code_hash", None),
+                "semi_admin_code_enc": getattr(u, "semi_admin_code_enc", None),
                 "login_code_hash": getattr(u, "login_code_hash", None),
+                "active_login_code_enc": getattr(u, "active_login_code_enc", None),
+                "semi_admin_issued_by": getattr(u, "semi_admin_issued_by", None),
                 "login_code_issued_at": u.login_code_issued_at.isoformat() if getattr(u, "login_code_issued_at", None) else None,
+                "verification_requested_at": u.verification_requested_at.isoformat() if getattr(u, "verification_requested_at", None) else None,
             }
             for u in users_res.scalars().all()
         ],
@@ -468,12 +474,24 @@ async def _apply_snapshot_restore_db(
             target.is_frozen = bool(udata.get("is_frozen", False))
             target.status = udata.get("status", "APPROVED")
             target.role = "PARTICIPANT"
+            if "is_semi_admin" in udata:
+                target.is_semi_admin = bool(udata["is_semi_admin"])
+            if "semi_admin_code_hash" in udata:
+                target.semi_admin_code_hash = udata["semi_admin_code_hash"]
+            if "semi_admin_code_enc" in udata:
+                target.semi_admin_code_enc = udata["semi_admin_code_enc"]
             if udata.get("full_name"):
                 target.full_name = udata["full_name"]
             if "cohort" in udata:
                 target.cohort = udata["cohort"]
             if "login_code_hash" in udata:
                 target.login_code_hash = udata["login_code_hash"]
+            if "active_login_code_enc" in udata:
+                target.active_login_code_enc = udata["active_login_code_enc"]
+            if "semi_admin_issued_by" in udata:
+                target.semi_admin_issued_by = udata["semi_admin_issued_by"]
+            if "verification_requested_at" in udata:
+                target.verification_requested_at = _parse_iso_dt(udata["verification_requested_at"]) if udata.get("verification_requested_at") else None
             user_id_map[old_id] = target.id
             restored_user_ids.add(target.id)
         else:
@@ -486,8 +504,14 @@ async def _apply_snapshot_restore_db(
                 cohort=udata.get("cohort", "REAL"),
                 status=udata.get("status", "APPROVED"),
                 is_frozen=bool(udata.get("is_frozen", False)),
+                is_semi_admin=bool(udata.get("is_semi_admin", False)),
+                semi_admin_code_hash=udata.get("semi_admin_code_hash"),
+                semi_admin_code_enc=udata.get("semi_admin_code_enc"),
                 login_code_hash=udata.get("login_code_hash"),
+                active_login_code_enc=udata.get("active_login_code_enc"),
+                semi_admin_issued_by=udata.get("semi_admin_issued_by"),
                 login_code_issued_at=_parse_iso_dt(udata["login_code_issued_at"]) if udata.get("login_code_issued_at") else None,
+                verification_requested_at=_parse_iso_dt(udata["verification_requested_at"]) if udata.get("verification_requested_at") else None,
             )
             db.add(new_u)
             by_id[old_id] = new_u

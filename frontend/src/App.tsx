@@ -3,37 +3,58 @@ import { Toaster } from "sonner";
 import { LoginGate } from "./components/LoginGate";
 import { apiFetch } from "./lib/gateway";
 import { useResolvedTheme } from "./lib/theme";
+import { useMarketSocket } from "./lib/useMarketSocket";
 import { AdminPortal } from "./pages/AdminPortal";
+import { SemiAdminPortal } from "./pages/SemiAdminPortal";
 import { TradingTerminal } from "./pages/TradingTerminal";
 import { useMarketStore } from "./store/useMarketStore";
 
+type AppRoute = "LOGIN" | "TERMINAL" | "SEMI_ADMIN" | "ADMIN";
+
 export default function App() {
   const theme = useResolvedTheme();
-  const [route, setRoute] = useState<"LOGIN" | "TERMINAL" | "ADMIN">(() => {
+  const [route, setRoute] = useState<AppRoute>(() => {
     if (window.location.pathname.startsWith("/admin")) return "ADMIN";
+    if (window.location.pathname.startsWith("/volunteer")) return "SEMI_ADMIN";
     return localStorage.getItem("genesis_token") ? "TERMINAL" : "LOGIN";
   });
   const [hydrating, setHydrating] = useState(route === "TERMINAL");
 
+  const user = useMarketStore((s) => s.user);
   const hydrateBootstrap = useMarketStore((s) => s.hydrateBootstrap);
   const sessionExpired = useMarketStore((s) => s.sessionExpired);
 
+  const hasParticipantToken = Boolean(localStorage.getItem("genesis_token"));
+  // Keep one persistent /ws/market socket live across Participant & Volunteer views so Admin pause/resume applies instantly
+  useMarketSocket(hasParticipantToken && (route === "TERMINAL" || route === "SEMI_ADMIN"));
+
   useEffect(() => {
-    if (route === "TERMINAL" && sessionExpired) {
+    if ((route === "TERMINAL" || route === "SEMI_ADMIN") && sessionExpired) {
       setHydrating(false);
       setRoute("LOGIN");
     }
   }, [route, sessionExpired]);
 
+  // Instant no-refresh switch back to Normal Participant Trading Floor when Main Admin pauses Semi-Admin
   useEffect(() => {
-    if (route !== "TERMINAL") return;
+    if (route === "SEMI_ADMIN" && user && user.is_semi_admin === false) {
+      setRoute("TERMINAL");
+    }
+  }, [route, user]);
+
+  useEffect(() => {
+    if (route !== "TERMINAL" && route !== "SEMI_ADMIN") return;
     const token = localStorage.getItem("genesis_token");
     if (!token) {
-      setRoute("LOGIN");
+      if (route === "TERMINAL") setRoute("LOGIN");
       setHydrating(false);
       return;
     }
-    setHydrating(true);
+    if (user) {
+      setHydrating(false);
+      return;
+    }
+    setHydrating(route === "TERMINAL");
     let cancelled = false;
     let retryTimer: number | undefined;
 
@@ -48,11 +69,10 @@ export default function App() {
           if (cancelled) return;
           if (err?.status === 401 || err?.status === 403) {
             localStorage.removeItem("genesis_token");
-            setRoute("LOGIN");
+            if (route === "TERMINAL") setRoute("LOGIN");
             setHydrating(false);
             return;
           }
-          // Transient outage or standby failover in progress — keep JWT token and retry smoothly
           retryTimer = window.setTimeout(boot, 2000);
         });
     };
@@ -62,7 +82,7 @@ export default function App() {
       cancelled = true;
       if (retryTimer) window.clearTimeout(retryTimer);
     };
-  }, [route, hydrateBootstrap]);
+  }, [route, user, hydrateBootstrap]);
 
   return (
     <>
@@ -71,14 +91,27 @@ export default function App() {
         <AdminPortal
           onBackTerminal={() => setRoute(localStorage.getItem("genesis_token") ? "TERMINAL" : "LOGIN")}
         />
+      ) : route === "SEMI_ADMIN" ? (
+        <SemiAdminPortal
+          onOpenTerminal={() => setRoute(localStorage.getItem("genesis_token") ? "TERMINAL" : "LOGIN")}
+          onLogout={() => setRoute("LOGIN")}
+        />
       ) : route === "LOGIN" ? (
-        <LoginGate onSuccess={() => setRoute("TERMINAL")} onGoAdmin={() => setRoute("ADMIN")} />
+        <LoginGate
+          onSuccess={() => setRoute("TERMINAL")}
+          onGoSemiAdmin={() => setRoute("SEMI_ADMIN")}
+          onGoAdmin={() => setRoute("ADMIN")}
+        />
       ) : hydrating ? (
         <div className="min-h-[100dvh] bg-[var(--tv-bg)] text-[var(--tv-muted)] flex items-center justify-center font-mono text-sm">
           Hydrating wallet &amp; live candles from GENESIS Floor...
         </div>
       ) : (
-        <TradingTerminal onLogout={() => setRoute("LOGIN")} onGoAdmin={() => setRoute("ADMIN")} />
+        <TradingTerminal
+          onLogout={() => setRoute("LOGIN")}
+          onGoSemiAdmin={user?.is_semi_admin ? () => setRoute("SEMI_ADMIN") : undefined}
+          onGoAdmin={() => setRoute("ADMIN")}
+        />
       )}
     </>
   );

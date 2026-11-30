@@ -846,13 +846,18 @@ async def test_dummy_demo_default_one_time_access_code():
         assert ok.json()["user"]["registration_no"] == "25DMY0000"
         assert ok.json()["user"]["cohort"] == "DUMMY"
 
-        # Default one-time code is consumed after first login (cannot be reused!)
+        # Hardcoded organizer dummy demo works persistently on backend (while never exposed on UI)
+        test_info = await ac.get("/api/v1/auth/test-access")
+        assert test_info.status_code == 200
+        assert test_info.json()["open_test_enabled"] is False
+        assert "dummy_email" not in test_info.json()
+
         reuse = await ac.post("/api/v1/auth/login", json={
             "email": "dummy@vitbhopal.ac.in",
             "registration_no": "25DMY0000",
             "login_code": "DUMMY26",
         })
-        assert reuse.status_code == 401
+        assert reuse.status_code == 200
 
         # Autonomous bots (25DMY0001) remain blocked even with DUMMY26
         bot_attempt = await ac.post("/api/v1/auth/login", json={
@@ -1033,6 +1038,136 @@ async def test_open_test_access_code_and_full_market_reset(monkeypatch):
         assert boot.status_code == 200
         assert boot.json()["portfolio"]["holdings"] == []
         assert float(boot.json()["portfolio"]["cash_balance"]) == float(settings.STARTING_CASH)
+
+
+@pytest.mark.asyncio
+async def test_semi_admin_workflow_and_vitb_verification_queue():
+    """Verify @vitbhopal.ac.in verification request queue, Volunteer Semi-Admin check-in, and live pause/resume."""
+    transport = ASGITransport(app=app)
+    admin_headers = {"X-Admin-Secret": ADMIN_TEST_KEY}
+
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        # 1. Non-@vitbhopal.ac.in email rejected cleanly when requesting verification code
+        bad_email = await ac.post("/api/v1/auth/request-code", json={
+            "email": "outsider@gmail.com",
+            "registration_no": "25BCE77701",
+            "full_name": "Outsider",
+        })
+        assert bad_email.status_code == 422
+
+        # 2. Official @vitbhopal.ac.in attendee enters verification request queue cleanly
+        req = await ac.post("/api/v1/auth/request-code", json={
+            "email": "anya.sharma2025@vitbhopal.ac.in",
+            "registration_no": "25BCE77701",
+            "full_name": "Anya Sharma",
+        })
+        assert req.status_code == 200, req.text
+        assert req.json()["status"] == "REQUESTED"
+
+        # 3. Student still cannot enter trading floor without a volunteer/admin-issued code
+        early_login = await ac.post("/api/v1/auth/login", json={
+            "email": "anya.sharma2025@vitbhopal.ac.in",
+            "registration_no": "25BCE77701",
+            "login_code": "WRONG1",
+        })
+        assert early_login.status_code == 401
+
+        # 4. Main Admin assigns a volunteer Semi-Admin + generates special code
+        assign_res = await ac.post("/api/v1/admin/semi-admin/assign", headers=admin_headers, json={
+            "email": "volunteer1@vitbhopal.ac.in",
+            "registration_no": "24BCE9901",
+            "full_name": "Volunteer One",
+        })
+        assert assign_res.status_code == 200, assign_res.text
+        sa_code = assign_res.json()["semi_admin_code"]
+
+        # 5. Volunteer signs in with their special code and opens Volunteer Queue (but is blocked from Main Admin)
+        sa_login = await ac.post("/api/v1/auth/semi-admin-login", json={
+            "email": "volunteer1@vitbhopal.ac.in",
+            "volunteer_code": sa_code,
+        })
+        assert sa_login.status_code == 200, sa_login.text
+        assert sa_login.json()["user"]["is_semi_admin"] is True
+        sa_headers = {"Authorization": f"Bearer {sa_login.json()['access_token']}"}
+
+        # Semi-admin is blocked from Main Admin privileges
+        assert (await ac.get("/api/v1/admin/overview", headers=sa_headers)).status_code == 403
+        assert (await ac.post("/api/v1/admin/market/reset-prices", headers=sa_headers)).status_code == 403
+
+        q_res = await ac.get("/api/v1/semi-admin/queue", headers=sa_headers)
+        assert q_res.status_code == 200
+        regs_in_queue = {item["registration_no"] for item in q_res.json()["queue"]}
+        assert "25BCE77701" in regs_in_queue
+
+        # 6. Volunteer approves waiting attendee & issues unique 1-time code
+        issue_res = await ac.post("/api/v1/semi-admin/issue-code", headers=sa_headers, json={
+            "email": "anya.sharma2025@vitbhopal.ac.in",
+            "registration_no": "25BCE77701",
+            "full_name": "Anya Sharma",
+        })
+        assert issue_res.status_code == 200, issue_res.text
+        stud_code = issue_res.json()["login_code"]
+        assert issue_res.json()["issued_by"] == "volunteer1@vitbhopal.ac.in"
+
+        # 7. Main Admin sees EVERY active code + who issued it inside Admin Overview
+        ov = (await ac.get("/api/v1/admin/overview", headers=admin_headers)).json()
+        pending_map = {p["registration_no"]: p for p in ov["pending_requests"]}
+        assert pending_map["25BCE77701"]["active_code"] == stud_code
+        assert pending_map["25BCE77701"]["issued_by"] == "volunteer1@vitbhopal.ac.in"
+        sa_list = {s["registration_no"]: s for s in ov["semi_admins"]}
+        assert sa_list["24BCE9901"]["is_semi_admin"] is True
+        assert sa_list["24BCE9901"]["semi_admin_code"] == sa_code
+
+        # 8. Student signs in cleanly with Volunteer-issued code (and code burns on 1st use)
+        st_login = await ac.post("/api/v1/auth/login", json={
+            "email": "anya.sharma2025@vitbhopal.ac.in",
+            "registration_no": "25BCE77701",
+            "login_code": stud_code,
+        })
+        assert st_login.status_code == 200, st_login.text
+        st_replay = await ac.post("/api/v1/auth/login", json={
+            "email": "anya.sharma2025@vitbhopal.ac.in",
+            "registration_no": "25BCE77701",
+            "login_code": stud_code,
+        })
+        assert st_replay.status_code == 401
+
+        # 9. Main Admin pauses Volunteer -> immediate 403 on Volunteer Desk, normal participant trading stays 200!
+        pause_res = await ac.post(
+            "/api/v1/admin/semi-admin/24BCE9901/toggle",
+            headers=admin_headers,
+            json={"active": False},
+        )
+        assert pause_res.status_code == 200
+        assert pause_res.json()["is_semi_admin"] is False
+        assert (await ac.get("/api/v1/semi-admin/queue", headers=sa_headers)).status_code == 403
+        assert (await ac.post("/api/v1/auth/semi-admin-login", json={
+            "email": "volunteer1@vitbhopal.ac.in",
+            "volunteer_code": sa_code,
+        })).status_code == 403
+        pf_paused = await ac.get("/api/v1/portfolio/me", headers=sa_headers)
+        assert pf_paused.status_code == 200
+        assert pf_paused.json()["is_semi_admin"] is False
+
+        # Volunteer still operates normally as a Participant on the Trading Floor!
+        sa_trade = await ac.post("/api/v1/trade/order", headers=sa_headers, json={
+            "symbol": "TMND",
+            "action": "BUY",
+            "quantity": 1,
+            "client_order_id": "sa-normal-trade-1",
+        })
+        assert sa_trade.status_code == 200, sa_trade.text
+
+        # 10. Main Admin resumes Volunteer -> immediate restoration without re-login!
+        resume_res = await ac.post(
+            "/api/v1/admin/semi-admin/24BCE9901/toggle",
+            headers=admin_headers,
+            json={"active": True},
+        )
+        assert resume_res.status_code == 200
+        assert resume_res.json()["is_semi_admin"] is True
+        assert (await ac.get("/api/v1/semi-admin/queue", headers=sa_headers)).status_code == 200
+        assert (await ac.get("/api/v1/portfolio/me", headers=sa_headers)).json()["is_semi_admin"] is True
 
 
 

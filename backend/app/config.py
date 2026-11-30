@@ -45,8 +45,8 @@ class Settings(BaseSettings):
     DUMMY_DEMO_EMAIL: str = "dummy@vitbhopal.ac.in"
     DUMMY_DEMO_REG_NO: str = "25DMY0000"
     DUMMY_DEFAULT_ACCESS_CODE: str = "DUMMY26"
-    # Temporary reusable open access code shown on LoginGate for live 50-user testing (set "" to enforce strict single-use pre-registered mode)
-    OPEN_TEST_ACCESS_CODE: str = "DUMMY26"
+    # Temporary reusable open access code shown on LoginGate (keep "" in production so students request check-in codes)
+    OPEN_TEST_ACCESS_CODE: str = ""
 
     class Config:
         env_file = ".env"
