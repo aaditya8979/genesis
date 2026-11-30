@@ -710,10 +710,24 @@ export function AdminPortal({ onBackTerminal }: Props) {
     fetchOverview();
   };
 
-  const resetMarketToBase = async () => {
+  const resetMarketToBase = async (resetReal = false) => {
+    if (resetReal) {
+      const ok = window.confirm(
+        "Full Event Reset?\n\n" +
+          "This will reset all 30 stocks to Round 0 Base prices, wipe all DUMMY & REAL participant holdings/orders, and reset every wallet back to ₹25,000.00."
+      );
+      if (!ok) return;
+    }
     try {
-      const res = await apiFetch<any>("/api/v1/admin/market/reset-prices", { method: "POST" });
-      toast.success(`Reset all ${res.stocks_reset} stocks to Round 0 Base levels`);
+      const res = await apiFetch<any>(
+        `/api/v1/admin/market/reset-prices${resetReal ? "?reset_real=true" : ""}`,
+        { method: "POST" }
+      );
+      toast.success(
+        resetReal
+          ? `Full Reset complete: ${res.stocks_reset} stocks, ${res.dummies_reset} bots & ${res.real_reset} students restored to ₹25,000`
+          : `Reset ${res.stocks_reset} stocks & ${res.dummies_reset ?? 0} dummy bots to Round 0 Base`
+      );
       fetchOverview();
     } catch (err: any) {
       toast.error(err?.message || "Market reset failed");
@@ -875,11 +889,20 @@ export function AdminPortal({ onBackTerminal }: Props) {
 
           <button
             type="button"
-            onClick={resetMarketToBase}
-            title="Reset all 30 stock prices & candles back to Round 0 Base levels (keeps students & wallets)"
+            onClick={() => resetMarketToBase(false)}
+            title="Reset all 30 stock prices, candles, eras, and wipe all DUMMY bot positions back to ₹25,000"
             className="px-2.5 py-1 rounded text-xs font-semibold border border-[var(--tv-border)] bg-[var(--tv-surface)] hover:bg-[var(--tv-hover)] text-[var(--tv-text)] transition-colors"
           >
             Reset Base
+          </button>
+
+          <button
+            type="button"
+            onClick={() => resetMarketToBase(true)}
+            title="Full Event Reset: reset market + wipe DUMMY & REAL participant holdings back to ₹25,000"
+            className="px-2.5 py-1 rounded text-xs font-semibold border border-[#F23645]/40 bg-[#F23645]/10 hover:bg-[#F23645]/20 text-[#F23645] transition-colors"
+          >
+            Full Reset
           </button>
 
           <button

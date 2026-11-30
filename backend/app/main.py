@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import time
+from urllib.parse import urlparse
 import uuid
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect, status
@@ -17,7 +18,7 @@ from fastapi.responses import ORJSONResponse
 import orjson
 from pydantic import BaseModel, EmailStr, Field, field_validator
 import random
-from sqlalchemy import desc, func, select, text, update
+from sqlalchemy import delete, desc, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -594,25 +595,51 @@ _trade_dirty_event = asyncio.Event()
 
 
 async def run_autonomous_dummy_bot_trades(db: AsyncSession) -> None:
-    """Execute a small random batch of autonomous DUMMY bot trades when load is light."""
+    """Execute balanced, position-aware DUMMY bot trades when load is light."""
     if not (market_engine.is_market_open and market_engine.ticks_enabled and market_engine.simulate_flow_enabled):
         return
     if ws_manager.active_count >= 50 or market_engine.last_orders_per_sec >= 15:
         return  # Yield 100% of DB/CPU capacity to live participants during event bursts
 
     bot_res = await db.execute(
-        select(User).where(User.cohort == "DUMMY", User.is_frozen == False).limit(150)  # noqa: E712
+        select(User)
+        .where(
+            User.cohort == "DUMMY",
+            User.is_frozen == False,  # noqa: E712
+            User.email.endswith("@dummy.genesis2026.in"),
+        )
+        .limit(150)
     )
     bots = bot_res.scalars().all()
     if not bots:
         return
 
     syms = list(market_engine.stocks.keys())
-    sample_bots = random.sample(bots, k=min(4, len(bots)))
+    sample_bots = random.sample(bots, k=min(3, len(bots)))
+    sample_ids = [b.id for b in sample_bots]
+    h_res = await db.execute(select(Holding).where(Holding.user_id.in_(sample_ids)))
+    holdings_by_bot: dict[str, list[Holding]] = {}
+    for h in h_res.scalars().all():
+        holdings_by_bot.setdefault(h.user_id, []).append(h)
+
     for bot in sample_bots:
-        sym = random.choice(syms)
-        action = random.choices(["BUY", "SELL", "SHORT", "COVER"], weights=[45, 25, 18, 12])[0]
-        qty = random.randint(2, 10)
+        bot_holdings = holdings_by_bot.get(bot.id, [])
+        if bot_holdings and random.random() < 0.55:
+            h = random.choice(bot_holdings)
+            sym = h.symbol
+            action = "SELL" if h.position_type == "LONG" else "COVER"
+            qty = max(1, min(h.quantity, random.randint(1, max(1, h.quantity))))
+        else:
+            sym = random.choice(syms)
+            # Counter-trend weight relative to current anchor keeps order flow unpredictable, never one-sided
+            st = market_engine.stocks.get(sym)
+            if st and st.current_price > st.anchor_price * 1.08:
+                action = random.choices(["BUY", "SHORT"], weights=[35, 65])[0]
+            elif st and st.current_price < st.anchor_price * 0.92:
+                action = random.choices(["BUY", "SHORT"], weights=[65, 35])[0]
+            else:
+                action = random.choice(["BUY", "SHORT"])
+            qty = random.randint(1, 5)
         try:
             await execute_trade(
                 db=db,
@@ -698,6 +725,9 @@ app = FastAPI(
     version="2.0.0",
     default_response_class=ORJSONResponse,
     lifespan=lifespan,
+    docs_url="/docs" if settings.ENVIRONMENT == "test" else None,
+    redoc_url="/redoc" if settings.ENVIRONMENT == "test" else None,
+    openapi_url="/openapi.json" if settings.ENVIRONMENT == "test" else None,
 )
 
 raw_cors = (settings.CORS_ORIGINS or "").strip()
@@ -736,10 +766,28 @@ async def health_check():
 # ---------------------------------------------------------------------------
 # Pre-Registered Student Login (with Single-Use Code) & Rate-Limited Admin Auth
 # ---------------------------------------------------------------------------
+@app.get("/api/v1/auth/test-access")
+async def get_test_access_info():
+    """Expose temporary open-testing access code when enabled via OPEN_TEST_ACCESS_CODE."""
+    open_code = (settings.OPEN_TEST_ACCESS_CODE or "").strip().upper()
+    if not open_code:
+        return {"open_test_enabled": False}
+    return {
+        "open_test_enabled": True,
+        "test_code": open_code,
+        "dummy_email": settings.DUMMY_DEMO_EMAIL,
+        "dummy_reg_no": settings.DUMMY_DEMO_REG_NO,
+    }
+
+
 @app.post("/api/v1/auth/login")
 async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     email = body.email.strip().lower()
     reg_no = body.registration_no
+    submitted_code = (body.login_code or "").strip().upper()
+    open_code = (settings.OPEN_TEST_ACCESS_CODE or "").strip().upper()
+    using_open_test_code = bool(open_code) and hmac.compare_digest(submitted_code, open_code)
+
     client_ip = get_client_key(request)
     rate_key = f"login:{reg_no}"
     ip_reg_key = f"login:{client_ip}:{reg_no}"
@@ -754,8 +802,63 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
         student_ip_limiter.record_failure(ip_key)
         student_code_limiter.record_failure(rate_key)
 
+    dummy_demo_reg = (settings.DUMMY_DEMO_REG_NO or "").strip().upper()
+    is_bot_identity = (
+        email.endswith("@dummy.genesis2026.in")
+        or ((reg_no.startswith("25DMY") or reg_no.startswith("25STR") or reg_no == "24BCE9001") and reg_no != dummy_demo_reg)
+    )
+    if is_bot_identity:
+        _record_login_failure()
+        raise HTTPException(
+            status_code=403,
+            detail="Bot or administrative accounts cannot sign in via student floor login.",
+        )
+
     res_reg = await db.execute(select(User).where(User.registration_no == reg_no))
     user = res_reg.scalar_one_or_none()
+
+    if user is None and using_open_test_code:
+        # Open testing floor: admit any new tester (50-user trial) with the hardcoded temporary access code
+        res_em = await db.execute(select(User).where(func.lower(User.email) == email))
+        existing_by_email = res_em.scalar_one_or_none()
+        if existing_by_email is not None:
+            _record_login_failure()
+            raise HTTPException(
+                status_code=409,
+                detail="This email is already registered under a different Registration Number.",
+            )
+        new_user = User(
+            email=email,
+            registration_no=reg_no,
+            full_name=(body.full_name or "").strip() or reg_no,
+            role="PARTICIPANT",
+            cohort="REAL",
+            status="APPROVED",
+            is_frozen=False,
+        )
+        try:
+            db.add(new_user)
+            await db.flush()
+            db.add(Wallet(
+                user_id=new_user.id,
+                cash_balance=d2(settings.STARTING_CASH),
+                collateral_locked=Decimal("0.00"),
+                total_credited=d2(settings.STARTING_CASH),
+                topup_count=0,
+            ))
+            await db.commit()
+            user = new_user
+            _invalidate_overview_cache()
+        except IntegrityError:
+            await db.rollback()
+            res_retry = await db.execute(select(User).where(User.registration_no == reg_no))
+            user = res_retry.scalar_one_or_none()
+            if user is None:
+                _record_login_failure()
+                raise HTTPException(
+                    status_code=409,
+                    detail="Account registration conflict. Verify your email and registration number.",
+                )
 
     if user is None:
         _record_login_failure()
@@ -763,11 +866,11 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
             status_code=403,
             detail="Not on the pre-registered participant list. Ask the organizer desk to register your account.",
         )
-    dummy_demo_reg = (settings.DUMMY_DEMO_REG_NO or "").strip().upper()
+
     is_configured_dummy_demo = (
         user.cohort == "DUMMY"
         and user.role == "PARTICIPANT"
-        and bool((settings.DUMMY_DEFAULT_ACCESS_CODE or "").strip())
+        and (bool((settings.DUMMY_DEFAULT_ACCESS_CODE or "").strip()) or using_open_test_code)
         and user.registration_no == dummy_demo_reg
     )
     if (user.cohort != "REAL" and not is_configured_dummy_demo) or user.role != "PARTICIPANT":
@@ -790,29 +893,38 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
         if not is_sqlite:
             u_stmt = u_stmt.with_for_update()
         locked_user = (await db.execute(u_stmt)).scalar_one_or_none()
-        if locked_user is None or not verify_login_code(body.login_code, locked_user.login_code_hash):
+        if locked_user is None:
             _record_login_failure()
             raise HTTPException(
                 status_code=401,
                 detail="Invalid, missing, or already-used one-time access code. Request a code at the check-in desk.",
             )
 
-        # Consume the one-time access code atomically with WHERE check before issuing JWT
-        expected_hash = locked_user.login_code_hash
-        upd_res = await db.execute(
-            update(User)
-            .where(User.id == locked_user.id, User.login_code_hash == expected_hash)
-            .values(login_code_hash=None, login_code_issued_at=None)
-        )
-        if upd_res.rowcount != 1:
-            await db.rollback()
-            _record_login_failure()
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid, missing, or already-used one-time access code. Request a code at the check-in desk.",
+        if not using_open_test_code:
+            if not verify_login_code(submitted_code, locked_user.login_code_hash):
+                _record_login_failure()
+                raise HTTPException(
+                    status_code=401,
+                    detail="Invalid, missing, or already-used one-time access code. Request a code at the check-in desk.",
+                )
+
+            # Consume the one-time access code atomically with WHERE check before issuing JWT
+            expected_hash = locked_user.login_code_hash
+            upd_res = await db.execute(
+                update(User)
+                .where(User.id == locked_user.id, User.login_code_hash == expected_hash)
+                .values(login_code_hash=None, login_code_issued_at=None)
             )
-        locked_user.login_code_hash = None
-        locked_user.login_code_issued_at = None
+            if upd_res.rowcount != 1:
+                await db.rollback()
+                _record_login_failure()
+                raise HTTPException(
+                    status_code=401,
+                    detail="Invalid, missing, or already-used one-time access code. Request a code at the check-in desk.",
+                )
+            locked_user.login_code_hash = None
+            locked_user.login_code_issued_at = None
+
         if body.full_name and body.full_name.strip() and not locked_user.full_name:
             locked_user.full_name = body.full_name.strip()
 
@@ -1392,8 +1504,12 @@ async def admin_broadcast_headline(body: BroadcastHeadlineRequest, _admin=Depend
 
 
 @app.post("/api/v1/admin/market/reset-prices")
-async def admin_reset_market_prices(_admin=Depends(verify_admin), db: AsyncSession = Depends(get_db)):
-    """Reset all 30 equities & candles back to Round 0 base levels and normalize DUMMY bot wallets."""
+async def admin_reset_market_prices(
+    reset_real: bool = Query(default=False),
+    _admin=Depends(verify_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Reset all 30 equities, clear bloated DUMMY bot holdings/wallets (and optionally REAL participants), and broadcast reset."""
     market_engine.reset_market_to_base()
     stocks_res = await db.execute(select(Stock))
     for srow in stocks_res.scalars().all():
@@ -1404,12 +1520,34 @@ async def admin_reset_market_prices(_admin=Depends(verify_admin), db: AsyncSessi
 
     dummy_ids_res = await db.execute(select(User.id).where(User.cohort == "DUMMY"))
     dummy_ids = {r[0] for r in dummy_ids_res.fetchall()}
+    dummies_reset = 0
     if dummy_ids:
+        await db.execute(delete(Holding).where(Holding.user_id.in_(dummy_ids)))
+        await db.execute(delete(Transaction).where(Transaction.user_id.in_(dummy_ids)))
         dw_res = await db.execute(select(Wallet).where(Wallet.user_id.in_(dummy_ids)))
         for dw in dw_res.scalars().all():
-            if dw.cash_balance > Decimal("100000.00") or dw.collateral_locked > Decimal("100000.00"):
-                dw.cash_balance = d2(settings.STARTING_CASH)
-                dw.collateral_locked = Decimal("0.00")
+            dw.cash_balance = d2(settings.STARTING_CASH)
+            dw.collateral_locked = Decimal("0.00")
+            dw.total_credited = d2(settings.STARTING_CASH)
+            dw.topup_count = 0
+            dummies_reset += 1
+
+    real_reset = 0
+    if reset_real:
+        real_ids_res = await db.execute(
+            select(User.id).where(User.role == "PARTICIPANT", User.cohort == "REAL")
+        )
+        real_ids = {r[0] for r in real_ids_res.fetchall()}
+        if real_ids:
+            await db.execute(delete(Holding).where(Holding.user_id.in_(real_ids)))
+            await db.execute(delete(Transaction).where(Transaction.user_id.in_(real_ids)))
+            rw_res = await db.execute(select(Wallet).where(Wallet.user_id.in_(real_ids)))
+            for rw in rw_res.scalars().all():
+                rw.cash_balance = d2(settings.STARTING_CASH)
+                rw.collateral_locked = Decimal("0.00")
+                rw.total_credited = d2(settings.STARTING_CASH)
+                rw.topup_count = 0
+                real_reset += 1
 
     ms_res = await db.execute(select(MarketSettings).where(MarketSettings.id == 1))
     ms = ms_res.scalar_one_or_none()
@@ -1418,13 +1556,25 @@ async def admin_reset_market_prices(_admin=Depends(verify_admin), db: AsyncSessi
         ms.active_scenario_name = market_engine.active_scenario_name
         ms.active_headline = market_engine.active_headline
 
-    db.add(AdminAuditLog(action_type="MARKET_RESET_BASE", details="Reset 30 stocks to Round 0 Base levels"))
+    db.add(AdminAuditLog(
+        action_type="MARKET_RESET_FULL" if reset_real else "MARKET_RESET_BASE",
+        details=(
+            f"Reset {len(market_engine.stocks)} stocks, wiped {dummies_reset} DUMMY bots"
+            + (f", reset {real_reset} REAL participants" if reset_real else "")
+        ),
+    ))
     await db.commit()
+    invalidate_backup_cache()
     bump_ledger_version()
     _invalidate_overview_cache()
     await ws_manager.broadcast_market(market_engine.build_reset_payload())
     request_background_backup(checkpoint=True)
-    return {"status": "RESET_COMPLETE", "stocks_reset": len(market_engine.stocks)}
+    return {
+        "status": "RESET_COMPLETE",
+        "stocks_reset": len(market_engine.stocks),
+        "dummies_reset": dummies_reset,
+        "real_reset": real_reset,
+    }
 
 
 @app.patch("/api/v1/admin/volatility")
@@ -1537,13 +1687,37 @@ async def system_restore_from_supabase(
     return {"source": "SUPABASE_VAULT", **res}
 
 
+MAX_MARKET_SOCKETS = 2500
+
+
+def _is_allowed_ws_origin(websocket: WebSocket) -> bool:
+    """Reject cross-site WebSocket hijacking (CSWSH) when a browser Origin header is present."""
+    origin = (websocket.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        return True
+    parsed_origin = urlparse(origin)
+    origin_netloc = parsed_origin.netloc.lower()
+    host_header = (websocket.headers.get("host") or "").strip().lower()
+    if origin_netloc and host_header and origin_netloc == host_header:
+        return True
+    if origin in origins:
+        return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # WebSockets (/ws/market & /ws/admin — Frame-based auth, zero keys in URLs)
 # ---------------------------------------------------------------------------
 @app.websocket("/ws/market")
 async def market_websocket(websocket: WebSocket):
+    if not _is_allowed_ws_origin(websocket):
+        await websocket.close(code=1008, reason="Cross-site WebSocket origin rejected")
+        return
     if "token" in websocket.query_params or "secret" in websocket.query_params:
         await websocket.close(code=1008, reason="Tokens must be sent in WebSocket auth frame, not URL query")
+        return
+    if ws_manager.active_count >= MAX_MARKET_SOCKETS:
+        await websocket.close(code=1013, reason="Exchange WebSocket capacity reached")
         return
 
     await ws_manager.connect_market(websocket, user_id=None)
@@ -1601,6 +1775,9 @@ async def market_websocket(websocket: WebSocket):
 
 @app.websocket("/ws/admin")
 async def admin_websocket(websocket: WebSocket):
+    if not _is_allowed_ws_origin(websocket):
+        await websocket.close(code=1008, reason="Cross-site WebSocket origin rejected")
+        return
     if "secret" in websocket.query_params or "token" in websocket.query_params:
         await websocket.close(code=1008, reason="Admin credentials disallowed in URL")
         return
@@ -1621,15 +1798,13 @@ async def admin_websocket(websocket: WebSocket):
                 except HTTPException:
                     authorized = False
             elif isinstance(sec, str) and sec:
+                admin_auth_limiter.check_or_raise(client_host)
                 if hmac.compare_digest(sec, settings.ADMIN_SECRET_KEY):
                     admin_auth_limiter.clear(client_host)
                     authorized = True
                 else:
-                    try:
-                        admin_auth_limiter.check_or_raise(client_host)
-                        admin_auth_limiter.record_failure(client_host)
-                    except HTTPException:
-                        authorized = False
+                    admin_auth_limiter.record_failure(client_host)
+                    authorized = False
     except Exception:
         authorized = False
 

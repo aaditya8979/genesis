@@ -18,6 +18,7 @@ os.environ["ORDER_RATE_LIMIT_MAX_ORDERS"] = "50"  # Allow burst testing in unit 
 os.environ["SECRET_KEY"] = "test_only_unique_jwt_secret_key_for_pytest_suite_9876"
 os.environ["ADMIN_SECRET_KEY"] = "test_only_unique_admin_secret_key_for_pytest_5432"
 os.environ["STANDBY_SYNC_SECRET"] = "test_only_unique_standby_sync_secret_for_pytest_1234"
+os.environ["OPEN_TEST_ACCESS_CODE"] = ""  # Strict single-use mode for baseline tests; DUMMY26 open mode tested explicitly below
 
 from app.auth import (  # noqa: E402
     admin_auth_limiter,
@@ -879,6 +880,161 @@ async def test_dummy_demo_default_one_time_access_code():
         tally = (await ac.get("/api/v1/admin/tally", headers=admin_headers)).json()
         assert "25DMY0000" not in {p["registration_no"] for p in tally["real_tally"]}
         assert "25DMY0000" in {p["registration_no"] for p in tally["dummy_tally"]}
+
+
+@pytest.mark.asyncio
+async def test_security_hardening_cswsh_injection_privilege_and_forged_jwt():
+    """Defensive regression tests covering CSWSH, forged JWTs, privilege escalation, SQLi, & bounds."""
+    import base64
+    import json as json_mod
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        student = await _register_and_login(ac, "sec.student@vitbhopal.ac.in", "25BCE88001")
+        st_headers = {"Authorization": f"Bearer {student['access_token']}"}
+
+        # 1. Forged alg=none JWT and wrong-signature JWT must return 401
+        hdr_b64 = base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}').decode().rstrip("=")
+        pay_b64 = base64.urlsafe_b64encode(
+            json_mod.dumps({"sub": student["user"]["id"], "role": "ADMIN"}).encode()
+        ).decode().rstrip("=")
+        alg_none_tok = f"{hdr_b64}.{pay_b64}."
+        assert (await ac.get("/api/v1/bootstrap", headers={"Authorization": f"Bearer {alg_none_tok}"})).status_code == 401
+        assert (await ac.get("/api/v1/admin/overview", headers={"Authorization": f"Bearer {alg_none_tok}"})).status_code == 401
+
+        # 2. Student JWT cannot access admin or system backup/restore endpoints
+        for method, path in [
+            ("GET", "/api/v1/admin/overview"),
+            ("GET", "/api/v1/admin/tally"),
+            ("GET", "/api/v1/system/snapshot"),
+            ("POST", "/api/v1/admin/market/reset-prices"),
+        ]:
+            resp = await ac.request(method, path, headers=st_headers)
+            assert resp.status_code == 403, f"Expected 403 on {method} {path}, got {resp.status_code}"
+
+        # 3. SQLi / path traversal / negative / overflow order & topup inputs are rejected cleanly
+        admin_headers = {"X-Admin-Secret": ADMIN_TEST_KEY}
+        assert (await ac.get("/api/v1/admin/user/' OR '1'='1", headers=admin_headers)).status_code == 422
+        assert (await ac.post("/api/v1/admin/topup", headers=admin_headers, json={
+            "registration_no": "25BCE88001", "amount": -500.0
+        })).status_code == 422
+        assert (await ac.post("/api/v1/admin/topup", headers=admin_headers, json={
+            "registration_no": "25BCE88001", "amount": 100.123
+        })).status_code == 422
+        assert (await ac.post("/api/v1/trade/order", headers=st_headers, json={
+            "symbol": "TMND", "action": "BUY", "quantity": -1, "client_order_id": "neg-1"
+        })).status_code == 422
+        assert (await ac.post("/api/v1/trade/order", headers=st_headers, json={
+            "symbol": "TMND", "action": "BUY", "quantity": 999, "client_order_id": "over-1"
+        })).status_code == 422
+
+
+def test_ws_cswsh_origin_blocked():
+    """Verify Cross-Site WebSocket Hijacking (CSWSH) Origin header check on /ws/market and /ws/admin."""
+    from starlette.testclient import TestClient
+
+    with TestClient(app) as client:
+        with pytest.raises(Exception):
+            with client.websocket_connect("/ws/market", headers={"Origin": "https://evil.example"}):
+                pass
+        with pytest.raises(Exception):
+            with client.websocket_connect("/ws/admin", headers={"Origin": "https://evil.example"}):
+                pass
+        with client.websocket_connect("/ws/market", headers={"Origin": "http://testserver"}) as ws:
+            snap = ws.receive_json()
+            assert snap["event"] == "SNAPSHOT"
+
+
+@pytest.mark.asyncio
+async def test_open_test_access_code_and_full_market_reset(monkeypatch):
+    """Verify OPEN_TEST_ACCESS_CODE (DUMMY26) admits anyone + dummy demo repeatedly, and reset wipes bot bloat."""
+    from sqlalchemy import select
+    from app.db import AsyncSessionLocal
+    from app.main import settings
+
+    monkeypatch.setattr(settings, "OPEN_TEST_ACCESS_CODE", "DUMMY26")
+    transport = ASGITransport(app=app)
+    admin_headers = {"X-Admin-Secret": ADMIN_TEST_KEY}
+
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        info = await ac.get("/api/v1/auth/test-access")
+        assert info.status_code == 200
+        assert info.json()["open_test_enabled"] is True
+        assert info.json()["test_code"] == "DUMMY26"
+
+        # Any unregistered tester can enter repeatedly with DUMMY26
+        r1 = await ac.post("/api/v1/auth/login", json={
+            "email": "walkin.tester@vitbhopal.ac.in",
+            "registration_no": "25BCE55501",
+            "login_code": "DUMMY26",
+        })
+        assert r1.status_code == 200, r1.text
+        tok1 = r1.json()["access_token"]
+
+        r1_again = await ac.post("/api/v1/auth/login", json={
+            "email": "walkin.tester@vitbhopal.ac.in",
+            "registration_no": "25BCE55501",
+            "login_code": "DUMMY26",
+        })
+        assert r1_again.status_code == 200
+
+        # Dedicated dummy account also logs in repeatedly with DUMMY26
+        d1 = await ac.post("/api/v1/auth/login", json={
+            "email": "dummy@vitbhopal.ac.in",
+            "registration_no": "25DMY0000",
+            "login_code": "DUMMY26",
+        })
+        assert d1.status_code == 200, d1.text
+        d2_login = await ac.post("/api/v1/auth/login", json={
+            "email": "dummy@vitbhopal.ac.in",
+            "registration_no": "25DMY0000",
+            "login_code": "DUMMY26",
+        })
+        assert d2_login.status_code == 200
+
+        # Background sim bots must remain blocked from student login
+        bot_login = await ac.post("/api/v1/auth/login", json={
+            "email": "sim.bot01@dummy.genesis2026.in",
+            "registration_no": "25DMY0001",
+            "login_code": "DUMMY26",
+        })
+        assert bot_login.status_code == 403
+
+        # Simulate bloated dummy bot holding + distorted price + real trade
+        trade = await ac.post(
+            "/api/v1/trade/order",
+            headers={"Authorization": f"Bearer {tok1}"},
+            json={"symbol": "TMND", "action": "BUY", "quantity": 2, "client_order_id": "open-reset-1"},
+        )
+        assert trade.status_code == 200
+
+        market_engine.stocks["TMND"].current_price = 999.0
+        market_engine.stocks["TMND"].anchor_price = 999.0
+
+        reset_res = await ac.post("/api/v1/admin/market/reset-prices", headers=admin_headers)
+        assert reset_res.status_code == 200
+        rj = reset_res.json()
+        assert rj["status"] == "RESET_COMPLETE"
+        assert rj["dummies_reset"] >= 150
+        assert market_engine.stocks["TMND"].current_price == market_engine.stocks["TMND"].base_price
+
+        async with AsyncSessionLocal() as db:
+            bot_u = (await db.execute(select(User).where(User.registration_no == "25DMY0001"))).scalar_one()
+            bot_h = (await db.execute(select(Holding).where(Holding.user_id == bot_u.id))).scalars().all()
+            bot_w = (await db.execute(select(Wallet).where(Wallet.user_id == bot_u.id))).scalar_one()
+            assert bot_h == []
+            assert float(bot_w.cash_balance) == float(settings.STARTING_CASH)
+
+        # Full reset also restores REAL testers cleanly back to STARTING_CASH
+        full_reset = await ac.post("/api/v1/admin/market/reset-prices?reset_real=true", headers=admin_headers)
+        assert full_reset.status_code == 200
+        assert full_reset.json()["real_reset"] >= 1
+        boot = await ac.get("/api/v1/bootstrap", headers={"Authorization": f"Bearer {tok1}"})
+        assert boot.status_code == 200
+        assert boot.json()["portfolio"]["holdings"] == []
+        assert float(boot.json()["portfolio"]["cash_balance"]) == float(settings.STARTING_CASH)
+
+
 
 
 

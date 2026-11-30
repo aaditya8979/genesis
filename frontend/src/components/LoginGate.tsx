@@ -1,9 +1,20 @@
-import { FormEvent, useState } from "react";
-import { Moon, ShieldCheck, Sun, TrendingUp, Zap } from "lucide-react";
+import { FormEvent, useEffect, useState } from "react";
+import { KeyRound, Moon, ShieldCheck, Sun, TrendingUp, UserCheck, Zap } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "../lib/gateway";
 import { toggleColorScheme, useResolvedTheme } from "../lib/theme";
 import { useMarketStore } from "../store/useMarketStore";
+
+const HARDCODED_TEST_ACCESS_CODE = "DUMMY26";
+const HARDCODED_DUMMY_EMAIL = "dummy@vitbhopal.ac.in";
+const HARDCODED_DUMMY_REG_NO = "25DMY0000";
+
+interface TestAccessInfo {
+  open_test_enabled: boolean;
+  test_code?: string | null;
+  dummy_email?: string | null;
+  dummy_reg_no?: string | null;
+}
 
 interface Props {
   onSuccess: () => void;
@@ -17,7 +28,32 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
   const [loginCode, setLoginCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [testAccess, setTestAccess] = useState<TestAccessInfo>({
+    open_test_enabled: true,
+    test_code: HARDCODED_TEST_ACCESS_CODE,
+    dummy_email: HARDCODED_DUMMY_EMAIL,
+    dummy_reg_no: HARDCODED_DUMMY_REG_NO,
+  });
   const hydrateBootstrap = useMarketStore((s) => s.hydrateBootstrap);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch<TestAccessInfo>("/api/v1/auth/test-access", { timeoutMs: 6000 })
+      .then((info) => {
+        if (!active || !info) return;
+        setTestAccess(info);
+      })
+      .catch(() => {
+        // Fallback keeps hardcoded test banner visible if /auth/test-access is unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const activeTestCode = testAccess.open_test_enabled
+    ? (testAccess.test_code || HARDCODED_TEST_ACCESS_CODE).toUpperCase()
+    : null;
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -87,10 +123,58 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
           </div>
         </div>
 
-        <p className="text-sm text-[var(--tv-muted)] mb-6 leading-relaxed">
-          Sign in with your pre-registered university email, registration number, and single-use check-in code for your{" "}
-          <span className="text-[var(--tv-text)] font-mono font-semibold">₹25,000.00</span> wallet.
+        <p className="text-sm text-[var(--tv-muted)] mb-4 leading-relaxed">
+          {activeTestCode ? (
+            <>
+              Open testing floor active. Enter your details (or click Dummy Login below) with the temporary access code for a{" "}
+              <span className="text-[var(--tv-text)] font-mono font-semibold">₹25,000.00</span> wallet.
+            </>
+          ) : (
+            <>
+              Sign in with your pre-registered university email, registration number, and single-use check-in code for your{" "}
+              <span className="text-[var(--tv-text)] font-mono font-semibold">₹25,000.00</span> wallet.
+            </>
+          )}
         </p>
+
+        {activeTestCode && (
+          <div className="mb-5 p-3 rounded-xl bg-[#2962FF]/10 border border-[#2962FF]/35 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#2962FF]">
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Temp Test Access Code</span>
+              </div>
+              <span className="px-2 py-0.5 rounded bg-[var(--tv-bg)] border border-[#2962FF]/40 font-mono text-xs font-bold tracking-widest text-[var(--tv-text)] select-all">
+                {activeTestCode}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginCode(activeTestCode);
+                  setErrorMsg(null);
+                }}
+                className="px-2.5 py-1 rounded-md bg-[#2962FF]/15 hover:bg-[#2962FF]/25 border border-[#2962FF]/30 text-[11px] font-semibold text-[var(--tv-text)] transition-colors"
+              >
+                Apply {activeTestCode}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEmail(testAccess.dummy_email || HARDCODED_DUMMY_EMAIL);
+                  setRegNo((testAccess.dummy_reg_no || HARDCODED_DUMMY_REG_NO).toUpperCase());
+                  setLoginCode(activeTestCode);
+                  setErrorMsg(null);
+                }}
+                className="px-2.5 py-1 rounded-md bg-[var(--tv-bg)] hover:bg-[var(--tv-hover)] border border-[var(--tv-border)] text-[11px] font-medium text-[var(--tv-text)] inline-flex items-center gap-1 transition-colors"
+              >
+                <UserCheck className="w-3 h-3 text-[#089981]" />
+                Use Dummy Account
+              </button>
+            </div>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -163,7 +247,7 @@ export function LoginGate({ onSuccess, onGoAdmin }: Props) {
               autoCapitalize="characters"
               autoComplete="one-time-code"
               enterKeyHint="done"
-              placeholder="6-char code from check-in desk"
+              placeholder={activeTestCode ? `Enter ${activeTestCode}` : "6-char code from check-in desk"}
               value={loginCode}
               onChange={(e) => setLoginCode(e.target.value.toUpperCase())}
               className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors tracking-widest"

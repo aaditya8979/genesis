@@ -425,7 +425,11 @@ async def _execute_trade_locked(
 
     # Apply AMM price impact in RAM immediately after atomic DB commit succeeds.
     # Avoid locking the global stocks row on every student trade; background sync persists prices.
-    new_price = market_engine.stocks[symbol].record_trade_impact(action, quantity)
+    # Background simulation bots provide order-book liquidity without drifting equilibrium anchor_price.
+    is_sim_bot = user.cohort == "DUMMY" and (user.email or "").lower().endswith("@dummy.genesis2026.in")
+    new_price = market_engine.stocks[symbol].record_trade_impact(
+        action, quantity, update_anchor=not is_sim_bot
+    )
     market_engine.record_order_throughput()
 
     portfolio = await compute_user_portfolio(db, user.id)

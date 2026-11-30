@@ -347,6 +347,8 @@ class MarketEngine:
         self.event_feed.clear()
         self.chart_markers.clear()
         self.triggered_era_ids.clear()
+        self.sector_waves.clear()
+        self._next_sector_rotation_ts = 0.0
         self._last_broadcast_stocks.clear()
         self.event_feed.append({
             "id": f"init-{now_sec}",
