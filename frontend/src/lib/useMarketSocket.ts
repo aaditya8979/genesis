@@ -22,6 +22,8 @@ export function useMarketSocket(enabled: boolean) {
   const mergeBackfillCandles = useMarketStore((s) => s.mergeBackfillCandles);
   const applyPortfolioUpdate = useMarketStore((s) => s.applyPortfolioUpdate);
   const setFrozenStatus = useMarketStore((s) => s.setFrozenStatus);
+  const setSemiAdminStatus = useMarketStore((s) => s.setSemiAdminStatus);
+  const bumpCheckinQueue = useMarketStore((s) => s.bumpCheckinQueue);
   const setConnectionMode = useMarketStore((s) => s.setConnectionMode);
   const resetSession = useMarketStore((s) => s.resetSession);
 
@@ -69,6 +71,17 @@ export function useMarketSocket(enabled: boolean) {
             toast.error("Your trading account was frozen by Admin.", { duration: 8000 });
           } else if (!pf.is_frozen && prevFrozen) {
             toast.success("Your trading account has been restored by Admin.", { duration: 5000 });
+          }
+        }
+        if (typeof pf.is_semi_admin === "boolean") {
+          const prevSa = Boolean(prevState.user?.is_semi_admin);
+          if (pf.is_semi_admin !== prevSa) {
+            setSemiAdminStatus(pf.is_semi_admin);
+            if (!pf.is_semi_admin && prevSa) {
+              toast.warning("Volunteer access paused by Main Admin — operating as normal participant.", { duration: 7000 });
+            } else if (pf.is_semi_admin && !prevSa) {
+              toast.success("Volunteer Semi-Admin Desk enabled by Main Admin!", { duration: 6000 });
+            }
           }
         }
         if (typeof pf.topup_count === "number" && pf.topup_count > prevTopups) {
@@ -242,6 +255,24 @@ export function useMarketSocket(enabled: boolean) {
             setFrozenStatus(Boolean(msg.is_frozen));
             if (msg.is_frozen) toast.error(msg.message, { duration: 8000 });
             else toast.success(msg.message, { duration: 5000 });
+            return;
+          }
+
+          if (msg.event === "SEMI_ADMIN_STATUS") {
+            const active = Boolean(msg.is_semi_admin);
+            setSemiAdminStatus(active);
+            if (active) {
+              toast.success(msg.message || "Volunteer Semi-Admin access enabled by Main Admin!", { duration: 6000 });
+            } else {
+              toast.warning(msg.message || "Volunteer access paused — switched to normal Participant floor.", {
+                duration: 7000,
+              });
+            }
+            return;
+          }
+
+          if (msg.event === "CHECKIN_QUEUE_UPDATE") {
+            bumpCheckinQueue();
             return;
           }
 

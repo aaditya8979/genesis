@@ -1,4 +1,5 @@
 from collections import defaultdict, deque
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -35,6 +36,46 @@ def verify_login_code(code: str, stored_hash: str | None) -> bool:
         return False
     candidate = hash_login_code(code)
     return hmac.compare_digest(candidate, stored_hash)
+
+
+def _derive_stream_pad(nonce: bytes, length: int) -> bytes:
+    key = hashlib.sha256(settings.SECRET_KEY.encode("utf-8") + b":code-enc-v1").digest()
+    out = bytearray()
+    counter = 0
+    while len(out) < length:
+        block = hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+        out.extend(block)
+        counter += 1
+    return bytes(out[:length])
+
+
+def encrypt_code(plain: str) -> str:
+    """Authenticated symmetric encryption for unredeemed check-in/volunteer codes (visible only to Main Admin)."""
+    raw = plain.strip().upper().encode("utf-8")
+    nonce = secrets.token_bytes(12)
+    pad = _derive_stream_pad(nonce, len(raw))
+    ct = bytes(a ^ b for a, b in zip(raw, pad))
+    mac_key = hashlib.sha256(settings.SECRET_KEY.encode("utf-8") + b":code-mac-v1").digest()
+    tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()[:16]
+    return base64.urlsafe_b64encode(nonce + tag + ct).decode("ascii")
+
+
+def decrypt_code(token: str | None) -> str | None:
+    if not token:
+        return None
+    try:
+        blob = base64.urlsafe_b64decode(token.encode("ascii"))
+        if len(blob) < 28:
+            return None
+        nonce, tag, ct = blob[:12], blob[12:28], blob[28:]
+        mac_key = hashlib.sha256(settings.SECRET_KEY.encode("utf-8") + b":code-mac-v1").digest()
+        expected = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(tag, expected):
+            return None
+        pad = _derive_stream_pad(nonce, len(ct))
+        return bytes(a ^ b for a, b in zip(ct, pad)).decode("utf-8")
+    except Exception:
+        return None
 
 
 class FailedAttemptLimiter:
@@ -83,6 +124,7 @@ class FailedAttemptLimiter:
 
 
 admin_auth_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=5, global_max_failures=None)
+semi_admin_code_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=10)
 student_code_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=15)
 student_ip_reg_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=5)
 student_ip_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=25)
@@ -163,6 +205,18 @@ async def get_current_user(
     user = res.scalar_one_or_none()
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    return user
+
+
+async def verify_semi_admin(
+    user: User = Depends(get_current_user),
+) -> User:
+    """Require an active DB-backed volunteer semi-admin account (revoked instantly when paused by Main Admin)."""
+    if not bool(getattr(user, "is_semi_admin", False)) or user.role != "PARTICIPANT" or user.is_frozen:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Volunteer semi-admin access is inactive or paused by Main Admin.",
+        )
     return user
 
 
