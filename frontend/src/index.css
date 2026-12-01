@@ -5,58 +5,90 @@
 :root {
   color-scheme: light dark;
 
-  --tv-bg-light: #f6f8fb;
-  --tv-bg-dark: #000000;
+  --tv-bg-light: #f6f6f2;
+  --tv-bg-dark: #090a0c;
+  --tv-bg-secondary-light: #ecece6;
+  --tv-bg-secondary-dark: #101216;
   --tv-surface-light: #ffffff;
-  --tv-surface-dark: #000000;
-  --tv-elevated-light: #eef2f7;
-  --tv-elevated-dark: #0e0e0e;
-  --tv-hover-light: #eef2f7;
-  --tv-hover-dark: #161616;
-  --tv-border-light: #e2e8f0;
-  --tv-border-dark: #262626;
-  --tv-text-light: #0f172a;
-  --tv-text-dark: #f4f4f5;
-  --tv-muted-light: #64748b;
-  --tv-muted-dark: #9ca3af;
+  --tv-surface-dark: #15181e;
+  --tv-elevated-light: #e5e6eb;
+  --tv-elevated-dark: #1b1f26;
+  --tv-hover-light: #ebecf0;
+  --tv-hover-dark: #1b1f26;
+  --tv-border-light: #dcdde2;
+  --tv-border-dark: #292d35;
+  --tv-text-light: #0f1115;
+  --tv-text-dark: #f5f5f5;
+  --tv-muted-light: #5a606d;
+  --tv-muted-dark: #a1a6b0;
 
   --tv-bg: var(--tv-bg-dark);
+  --tv-bg-secondary: var(--tv-bg-secondary-dark);
   --tv-surface: var(--tv-surface-dark);
+  --tv-chrome: rgba(14, 16, 20, 0.64);
+  --tv-chrome-secondary: rgba(12, 14, 18, 0.56);
+  --tv-panel-glass: rgba(18, 21, 27, 0.78);
   --tv-elevated: var(--tv-elevated-dark);
   --tv-hover: var(--tv-hover-dark);
   --tv-border: var(--tv-border-dark);
   --tv-text: var(--tv-text-dark);
   --tv-muted: var(--tv-muted-dark);
-  --tv-scrollbar-track: #000000;
-  --tv-scrollbar-thumb: #2b2b2b;
+  --tv-scrollbar-track: #090a0c;
+  --tv-scrollbar-thumb: #292d35;
 
+  /* G-Ai Brand Yellow & Gold System */
+  --tv-yellow: #ffc400;
+  --tv-yellow-hover: #e5a900;
+  --tv-yellow-warm: #ffe36e;
+  --tv-yellow-ink: #090a0c;
+  --tv-yellow-text: #ffc400;
+  --tv-yellow-tint: rgba(255, 196, 0, 0.12);
+  --tv-yellow-border: rgba(255, 196, 0, 0.36);
+
+  /* Market Semantic Colors */
   --tv-green: #12a88f;
   --tv-red: #dc4c5a;
-  --tv-amber: #d99a38;
-  --tv-blue: #5689e8;
+  --tv-amber: #e5a900;
+  --tv-blue: #4c82eb;
 
   @media (prefers-color-scheme: light) {
     --tv-bg: var(--tv-bg-light);
+    --tv-bg-secondary: var(--tv-bg-secondary-light);
     --tv-surface: var(--tv-surface-light);
+    --tv-chrome: rgba(255, 255, 255, 0.84);
+    --tv-chrome-secondary: rgba(236, 236, 230, 0.80);
+    --tv-panel-glass: rgba(255, 255, 255, 0.88);
     --tv-elevated: var(--tv-elevated-light);
     --tv-hover: var(--tv-hover-light);
     --tv-border: var(--tv-border-light);
     --tv-text: var(--tv-text-light);
     --tv-muted: var(--tv-muted-light);
-    --tv-scrollbar-track: #f1f5f9;
-    --tv-scrollbar-thumb: #cbd5e1;
+    --tv-scrollbar-track: #ecece6;
+    --tv-scrollbar-thumb: #c8cbd3;
+    --tv-yellow-text: #946600;
+    --tv-yellow-warm: #8a5e00;
+    --tv-yellow-tint: rgba(255, 196, 0, 0.18);
+    --tv-yellow-border: rgba(181, 130, 0, 0.42);
   }
 
   @supports (color: light-dark(white, black)) {
     --tv-bg: light-dark(var(--tv-bg-light), var(--tv-bg-dark));
+    --tv-bg-secondary: light-dark(var(--tv-bg-secondary-light), var(--tv-bg-secondary-dark));
     --tv-surface: light-dark(var(--tv-surface-light), var(--tv-surface-dark));
+    --tv-chrome: light-dark(rgba(255, 255, 255, 0.84), rgba(14, 16, 20, 0.64));
+    --tv-chrome-secondary: light-dark(rgba(236, 236, 230, 0.80), rgba(12, 14, 18, 0.56));
+    --tv-panel-glass: light-dark(rgba(255, 255, 255, 0.88), rgba(18, 21, 27, 0.78));
     --tv-elevated: light-dark(var(--tv-elevated-light), var(--tv-elevated-dark));
     --tv-hover: light-dark(var(--tv-hover-light), var(--tv-hover-dark));
     --tv-border: light-dark(var(--tv-border-light), var(--tv-border-dark));
     --tv-text: light-dark(var(--tv-text-light), var(--tv-text-dark));
     --tv-muted: light-dark(var(--tv-muted-light), var(--tv-muted-dark));
-    --tv-scrollbar-track: light-dark(#f1f5f9, #000000);
-    --tv-scrollbar-thumb: light-dark(#cbd5e1, #2b2b2b);
+    --tv-scrollbar-track: light-dark(#ecece6, #090a0c);
+    --tv-scrollbar-thumb: light-dark(#c8cbd3, #292d35);
+    --tv-yellow-text: light-dark(#946600, #ffc400);
+    --tv-yellow-warm: light-dark(#8a5e00, #ffe36e);
+    --tv-yellow-tint: light-dark(rgba(255, 196, 0, 0.18), rgba(255, 196, 0, 0.12));
+    --tv-yellow-border: light-dark(rgba(181, 130, 0, 0.42), rgba(255, 196, 0, 0.36));
   }
 
   &:has(> head > meta[name="color-scheme"][content="dark"]) {
@@ -66,7 +98,7 @@
     color-scheme: light;
   }
 
-  accent-color: var(--tv-blue);
+  accent-color: var(--tv-yellow);
   scrollbar-color: var(--tv-scrollbar-thumb) var(--tv-scrollbar-track);
   scrollbar-width: thin;
 }
@@ -95,34 +127,17 @@ body,
   min-block-size: 100dvh;
   background-color: var(--tv-bg);
   color: var(--tv-text);
-  font-family: "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size-adjust: from-font;
-  line-height: 1.45;
-  font-feature-settings: "kern" 1, "liga" 1;
+  font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Trebuchet MS", sans-serif;
   -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
 }
 
 .font-mono {
-  font-family: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size-adjust: from-font;
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" on, "lnum" on;
-}
-
-@media (forced-colors: active) {
-  :root {
-    --tv-bg: Canvas;
-    --tv-surface: Canvas;
-    --tv-elevated: Canvas;
-    --tv-hover: Highlight;
-    --tv-border: ButtonBorder;
-    --tv-text: CanvasText;
-    --tv-muted: GrayText;
-  }
 }
 
 /* Form validation feedback strictly after user interaction */
@@ -131,7 +146,8 @@ input:user-invalid {
   box-shadow: 0 0 0 1px rgba(220, 76, 90, 0.35);
 }
 
-input:user-invalid + .field-error {
+input:user-invalid + .field-error,
+input:user-invalid ~ .field-error {
   display: block;
 }
 
@@ -160,15 +176,412 @@ input:user-invalid + .field-error {
   position: relative;
 }
 
+[role="tab"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--tv-yellow-text);
+  transform: scaleX(0);
+  transform-origin: center;
+  opacity: 0;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease-out;
+}
+
 [role="tab"][aria-selected="true"] {
   color: var(--tv-text);
 }
 
 [role="tab"][aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0;
-  border-block-end: 2px solid var(--tv-blue);
+  transform: scaleX(1);
+  opacity: 1;
+}
+
+/* Lightweight purposeful G-Ai animations */
+@keyframes gaiPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes gaiSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes gaiShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes gaiHeartbeatHalo {
+  0%,
+  100% {
+    opacity: 0.42;
+    transform: scale(0.92);
+  }
+  11% {
+    opacity: 0.78;
+    transform: scale(1.07);
+  }
+  21% {
+    opacity: 0.48;
+    transform: scale(0.96);
+  }
+  33% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+  52% {
+    opacity: 0.44;
+    transform: scale(0.94);
+  }
+}
+
+@keyframes gaiHeartbeatCore {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 6px rgba(255, 196, 0, 0.32)) drop-shadow(0 0 14px rgba(255, 160, 0, 0.14));
+  }
+  11% {
+    filter: drop-shadow(0 0 10px rgba(255, 210, 48, 0.56)) drop-shadow(0 0 22px rgba(255, 175, 0, 0.28));
+  }
+  21% {
+    filter: drop-shadow(0 0 7px rgba(255, 196, 0, 0.34)) drop-shadow(0 0 15px rgba(255, 160, 0, 0.16));
+  }
+  33% {
+    filter: drop-shadow(0 0 14px rgba(255, 227, 110, 0.78)) drop-shadow(0 0 28px rgba(255, 180, 0, 0.44));
+  }
+  52% {
+    filter: drop-shadow(0 0 6px rgba(255, 196, 0, 0.32)) drop-shadow(0 0 14px rgba(255, 160, 0, 0.14));
+  }
+}
+
+@keyframes gaiLogoSweep {
+  0%,
+  56% {
+    transform: translateX(-150%) skewX(-26deg);
+    opacity: 0;
+  }
+  67% {
+    opacity: 0.58;
+  }
+  82% {
+    transform: translateX(210%) skewX(-26deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(210%) skewX(-26deg);
+    opacity: 0;
+  }
+}
+
+.gai-panel-enter {
+  animation: gaiPanelEnter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gai-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  border: 2px solid rgba(255, 196, 0, 0.25);
+  border-top-color: var(--tv-yellow);
+  animation: gaiSpin 680ms linear infinite;
+}
+
+.gai-skeleton-bar {
+  background: linear-gradient(
+    90deg,
+    var(--tv-elevated) 20%,
+    rgba(255, 196, 0, 0.22) 50%,
+    var(--tv-elevated) 80%
+  );
+  background-size: 200% 100%;
+  animation: gaiShimmer 1.4s ease-in-out infinite;
+}
+
+/* Stationary G-Ai logo double-pulse heartbeat energy core */
+.gai-logo-halo {
+  background: radial-gradient(
+    ellipse at 44% 52%,
+    rgba(255, 227, 110, 0.52) 0%,
+    rgba(255, 184, 0, 0.32) 38%,
+    rgba(229, 138, 0, 0.10) 64%,
+    transparent 82%
+  );
+  filter: blur(9px);
+  animation: gaiHeartbeatHalo 2.75s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
+  transition: opacity 200ms ease, filter 200ms ease;
+}
+
+.gai-logo-svg {
+  animation: gaiHeartbeatCore 2.75s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
+  transition: filter 200ms ease;
+}
+
+.gai-logo-wrap:hover .gai-logo-halo {
+  filter: blur(11px) brightness(1.25);
+}
+
+.gai-logo-wrap:hover .gai-logo-svg {
+  filter: drop-shadow(0 0 16px rgba(255, 227, 110, 0.85)) drop-shadow(0 0 32px rgba(255, 178, 0, 0.5));
+}
+
+.gai-logo-sweep {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 232, 133, 0.55) 50%,
+    transparent 100%
+  );
+  animation: gaiLogoSweep 5.8s ease-in-out infinite;
+}
+
+/* Selective golden icon backplates */
+.gai-icon-plate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.45rem;
+  background: linear-gradient(155deg, rgba(28, 32, 39, 0.94), rgba(14, 16, 20, 0.98));
+  border: 1px solid rgba(255, 196, 0, 0.28);
+  color: rgba(229, 169, 0, 0.82);
+  box-shadow: inset 0 1px 0 rgba(255, 227, 110, 0.08), inset 0 0 6px rgba(255, 196, 0, 0.06);
+  transition:
+    border-color 150ms ease,
+    background 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.group:hover .gai-icon-plate,
+button:hover > .gai-icon-plate,
+.gai-icon-plate:hover {
+  border-color: rgba(255, 196, 0, 0.55);
+  color: var(--tv-yellow-warm);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 227, 110, 0.16),
+    inset 0 0 8px rgba(255, 196, 0, 0.12),
+    0 0 8px rgba(255, 196, 0, 0.12);
+}
+
+.gai-icon-plate-active {
+  background: linear-gradient(155deg, rgba(255, 196, 0, 0.24), rgba(20, 22, 28, 0.96));
+  border-color: rgba(255, 196, 0, 0.68);
+  color: var(--tv-yellow-warm);
+  box-shadow:
+    inset 0 0 10px rgba(255, 196, 0, 0.2),
+    inset 0 1px 0 rgba(255, 227, 110, 0.28),
+    0 0 10px rgba(255, 196, 0, 0.14);
+}
+
+/* Ensure light-mode icon plates maintain clean surface contrast */
+:root:has(> head > meta[name="color-scheme"][content="light"]) .gai-icon-plate {
+  background: linear-gradient(155deg, #f3f3ef, #e6e7ec);
+  border-color: rgba(181, 130, 0, 0.34);
+  color: #7c5600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) .gai-icon-plate-active {
+  background: linear-gradient(155deg, rgba(255, 196, 0, 0.28), rgba(255, 244, 196, 0.85));
+  border-color: rgba(181, 130, 0, 0.65);
+  color: var(--tv-yellow-warm);
+}
+
+/* Staggered realistic lightning & thunderstorm keyframes for LoginGate */
+@keyframes gaiLightningPrimary {
+  0%,
+  11% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.98;
+  }
+  13.4% {
+    opacity: 0.25;
+  }
+  15% {
+    opacity: 1;
+  }
+  18% {
+    opacity: 0.32;
+  }
+  23%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes gaiLightningSecondary {
+  0%,
+  47% {
+    opacity: 0;
+  }
+  48% {
+    opacity: 0.9;
+  }
+  49.5% {
+    opacity: 0.18;
+  }
+  51% {
+    opacity: 0.85;
+  }
+  55%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes gaiLightningRight {
+  0%,
+  75% {
+    opacity: 0;
+  }
+  76.2% {
+    opacity: 0.88;
+  }
+  78% {
+    opacity: 0.22;
+  }
+  79.5% {
+    opacity: 0.92;
+  }
+  83%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes gaiCloudFlashPrimary {
+  0%,
+  11% {
+    opacity: 0.18;
+  }
+  12.5% {
+    opacity: 0.82;
+  }
+  15.2% {
+    opacity: 0.92;
+  }
+  24% {
+    opacity: 0.22;
+  }
+  47% {
+    opacity: 0.18;
+  }
+  49% {
+    opacity: 0.64;
+  }
+  57% {
+    opacity: 0.2;
+  }
+  76% {
+    opacity: 0.2;
+  }
+  78.5% {
+    opacity: 0.68;
+  }
+  86%,
+  100% {
+    opacity: 0.18;
+  }
+}
+
+@keyframes gaiChartTravel {
+  0% {
+    stroke-dashoffset: 620;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes gaiEmberDrift {
+  0%,
+  100% {
+    transform: translateY(0px);
+    opacity: 0.25;
+  }
+  50% {
+    transform: translateY(-14px);
+    opacity: 0.72;
+  }
+}
+
+@keyframes gaiLogoStrikeBoost {
+  0%,
+  11% {
+    filter: drop-shadow(0 0 8px rgba(255, 196, 0, 0.35));
+  }
+  14.5% {
+    filter: drop-shadow(0 0 22px rgba(255, 227, 110, 0.92)) drop-shadow(0 0 42px rgba(255, 180, 0, 0.55));
+  }
+  24%,
+  100% {
+    filter: drop-shadow(0 0 8px rgba(255, 196, 0, 0.35));
+  }
+}
+
+.gai-lightning-primary {
+  animation: gaiLightningPrimary 7.4s linear infinite;
+}
+
+.gai-lightning-left {
+  animation: gaiLightningSecondary 11.2s linear infinite;
+}
+
+.gai-lightning-right {
+  animation: gaiLightningRight 13.6s linear infinite;
+}
+
+.gai-cloud-flash {
+  animation: gaiCloudFlashPrimary 7.4s ease-out infinite;
+}
+
+.gai-chart-travel {
+  stroke-dasharray: 120 500;
+  animation: gaiChartTravel 5.4s linear infinite;
+}
+
+.gai-ember-float {
+  animation: gaiEmberDrift 4.8s ease-in-out infinite;
+}
+
+.gai-logo-surge .gai-logo-svg {
+  animation: gaiHeartbeatCore 2.75s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite, gaiLogoStrikeBoost 7.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [role="tab"]::after {
+    transition: none;
+  }
+  .gai-panel-enter,
+  .gai-logo-halo,
+  .gai-logo-svg,
+  .gai-logo-sweep,
+  .gai-skeleton-bar,
+  .gai-lightning-primary,
+  .gai-lightning-left,
+  .gai-lightning-right,
+  .gai-cloud-flash,
+  .gai-chart-travel,
+  .gai-ember-float,
+  .gai-logo-surge .gai-logo-svg {
+    animation: none;
+  }
+  .gai-spinner {
+    animation-duration: 1.8s;
+  }
 }
 
 /* Responsive terminal grid supporting live --sidebar-width resizing on desktop */

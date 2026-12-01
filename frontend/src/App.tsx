@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { Toaster } from "sonner";
+import { GaiBrandLogo } from "./components/GaiBrandLogo";
+import { GaiEnergyBackdrop } from "./components/GaiEnergyBackdrop";
 import { LoginGate } from "./components/LoginGate";
 import { apiFetch } from "./lib/gateway";
 import { useResolvedTheme } from "./lib/theme";
@@ -103,8 +105,24 @@ export default function App() {
           onGoAdmin={() => setRoute("ADMIN")}
         />
       ) : hydrating ? (
-        <div className="min-h-[100dvh] bg-[var(--tv-bg)] text-[var(--tv-muted)] flex items-center justify-center font-mono text-sm">
-          Hydrating wallet &amp; live candles from GENESIS Floor...
+        <div className="relative min-h-[100dvh] bg-[var(--tv-bg)] text-[var(--tv-text)] flex flex-col items-center justify-center gap-4 px-6 overflow-hidden">
+          <GaiEnergyBackdrop />
+          <div className="relative z-10 flex items-center gap-3">
+            <GaiBrandLogo size="loader" />
+            <div className="border-l border-[var(--tv-border)] pl-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold tracking-wider uppercase text-[var(--tv-text)]">
+                  GENESIS
+                </span>
+                <span className="text-[10px] font-mono text-[var(--tv-yellow-warm)]">2026</span>
+                <span className="gai-spinner ml-1" aria-hidden="true" />
+              </div>
+              <p className="text-xs font-mono text-[var(--tv-muted)] mt-0.5">
+                Hydrating wallet &amp; live candles...
+              </p>
+            </div>
+          </div>
+          <div className="relative z-10 w-60 h-1 rounded-full overflow-hidden gai-skeleton-bar" aria-hidden="true" />
         </div>
       ) : (
         <TradingTerminal

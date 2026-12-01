@@ -1,9 +1,22 @@
 import { FormEvent, useState } from "react";
-import { CheckCircle2, KeyRound, Moon, ShieldCheck, Sun, TrendingUp, UserCheck, Zap } from "lucide-react";
+import {
+  ArrowRight,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Hash,
+  KeyRound,
+  Lock,
+  Mail,
+  ShieldCheck,
+  User,
+  UserCheck,
+} from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "../lib/gateway";
-import { toggleColorScheme, useResolvedTheme } from "../lib/theme";
 import { useMarketStore } from "../store/useMarketStore";
+import { GaiBrandLogo } from "./GaiBrandLogo";
+import { GaiLoginStormBackdrop } from "./GaiLoginStormBackdrop";
 
 interface Props {
   onSuccess: () => void;
@@ -12,11 +25,11 @@ interface Props {
 }
 
 export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
-  const theme = useResolvedTheme();
   const [email, setEmail] = useState("");
   const [regNo, setRegNo] = useState("");
   const [fullName, setFullName] = useState("");
   const [loginCode, setLoginCode] = useState("");
+  const [showCode, setShowCode] = useState(true);
   const [requestingCode, setRequestingCode] = useState(false);
   const [requestedBanner, setRequestedBanner] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -106,200 +119,272 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
   };
 
   return (
-    <div className="relative min-h-[100dvh] w-full overflow-x-hidden bg-black text-[var(--tv-text)] flex flex-col justify-center items-center px-4 py-8">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-cover bg-center bg-no-repeat"
-        style={{ backgroundImage: "url('/genesis-trading-bg.jpg')" }}
-      />
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-black/65" />
+    <div className="relative min-h-[100dvh] w-full overflow-x-hidden bg-[#070809] text-[#F5F5F5] flex items-center justify-center px-4 py-6 sm:px-6 lg:px-10">
+      <GaiLoginStormBackdrop />
 
-      <div className="relative z-10 w-full max-w-md bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-2xl p-5 sm:p-7 shadow-2xl">
-        <div className="flex items-center justify-between mb-5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#2962FF]/15 border border-[#2962FF]/35 flex items-center justify-center text-[#2962FF]">
-              <TrendingUp className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold tracking-tight text-[var(--tv-text)]">GENESIS 2026</h1>
-              <p className="text-xs text-[var(--tv-muted)] font-medium">VIT Bhopal Trading Terminal</p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => toggleColorScheme()}
-            aria-label="Toggle color theme"
-            className="p-1.5 rounded-lg border border-[var(--tv-border)] hover:bg-[var(--tv-hover)] text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
-          >
-            {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
-        </div>
-
-        <p className="text-xs sm:text-sm text-[var(--tv-muted)] mb-5 leading-relaxed">
-          Enter your official <span className="font-mono text-[var(--tv-text)]">@vitbhopal.ac.in</span> email and registration number, click{" "}
-          <span className="text-[var(--tv-text)] font-semibold">Request Verification Code</span>, and sign in with the unique code issued by your volunteer desk for a{" "}
-          <span className="text-[var(--tv-text)] font-mono font-semibold">₹25,000.00</span> wallet. Returning after signing out? Re-enter your check-in code or request a fresh one anytime.
-        </p>
-
-        <form onSubmit={handleSubmit} className="space-y-3.5">
-          <div>
-            <label
-              htmlFor="student-email"
-              className="block text-xs font-semibold uppercase tracking-wider text-[var(--tv-muted)] mb-1.5"
+      <div className="relative z-10 w-full max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_475px] items-center gap-7 sm:gap-10 lg:gap-12">
+        {/* Left Hero Branding: G-Ai Logo + GENESIS 2026 Identity */}
+        <section
+          aria-label="GENESIS 2026 brand identity"
+          className="flex flex-col items-center lg:items-start text-center lg:text-left"
+        >
+          <div className="relative inline-flex items-center justify-center mb-3 sm:mb-4 px-4 pt-3 pb-1">
+            {/* Golden arched crest framing the stationary G-Ai emblem */}
+            <svg
+              viewBox="0 0 220 140"
+              fill="none"
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-3 w-[calc(100%+24px)] h-[calc(100%+24px)]"
             >
-              Official VIT Bhopal Email
-            </label>
-            <input
-              id="student-email"
-              name="email"
-              type="email"
-              required
-              spellCheck={false}
-              autoComplete="username"
-              enterKeyHint="next"
-              placeholder="name.25bce@vitbhopal.ac.in"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              aria-invalid={errorMsg ? "true" : "false"}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-base sm:text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
-            />
+              <defs>
+                <linearGradient id="loginLogoArc" x1="15%" y1="90%" x2="85%" y2="10%">
+                  <stop offset="0%" stopColor="#E5A900" stopOpacity="0" />
+                  <stop offset="35%" stopColor="#FFC400" stopOpacity="0.82" />
+                  <stop offset="70%" stopColor="#FFE36E" stopOpacity="0.95" />
+                  <stop offset="100%" stopColor="#FFE36E" stopOpacity="0" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M 48 118 A 74 74 0 1 1 178 46"
+                stroke="url(#loginLogoArc)"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+              />
+            </svg>
+
+            <GaiBrandLogo size="hero" surgeSync />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <h1 className="text-3xl sm:text-5xl lg:text-[50px] font-black italic tracking-tight leading-none">
+            <span className="text-[#F5F5F5]">GENESIS </span>
+            <span className="text-[#FFC400] drop-shadow-[0_0_16px_rgba(255,196,0,0.3)]">2026</span>
+          </h1>
+
+          <div className="mt-3 sm:mt-4 flex items-center gap-3 w-full max-w-sm lg:max-w-md justify-center lg:justify-start">
+            <span className="h-px flex-1 max-w-[44px] bg-gradient-to-r from-transparent to-[#FFC400]/75" />
+            <span className="text-[10px] sm:text-xs font-mono font-semibold tracking-[0.22em] uppercase text-[#F5F5F5]/85">
+              VIRTUAL STOCK MARKET SIMULATION
+            </span>
+            <span className="h-px flex-1 max-w-[44px] bg-gradient-to-l from-transparent to-[#FFC400]/75" />
+          </div>
+        </section>
+
+        {/* Right Side Expanded Credential Panel (475px desktop) */}
+        <section
+          aria-label="Trading account sign in"
+          className="w-full max-w-[475px] mx-auto lg:mx-0 relative rounded-2xl bg-[#15181E]/90 backdrop-blur-md border border-[#FFC400]/45 p-5 sm:p-7 lg:p-8 shadow-[0_0_46px_rgba(255,196,0,0.14),0_20px_50px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,227,110,0.22)] overflow-hidden"
+        >
+          {/* Decorative corner golden trim highlights */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-0 w-16 h-1.5 bg-gradient-to-r from-[#FFE36E] via-[#FFC400] to-transparent opacity-80"
+          />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 right-0 w-24 h-1.5 bg-gradient-to-l from-[#FFE36E] via-[#FFC400] to-transparent opacity-80"
+          />
+
+          <div className="text-center mb-5 sm:mb-6">
+            <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#F5F5F5] leading-tight">
+              Welcome to <span className="text-[#FFC400]">GENESIS</span>
+            </h2>
+            <p className="text-xs sm:text-sm text-[#A1A6B0] mt-1">
+              Sign in to your trading account
+            </p>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-3.5">
             <div>
               <label
-                htmlFor="student-reg"
-                className="block text-xs font-semibold uppercase tracking-wider text-[var(--tv-muted)] mb-1.5"
+                htmlFor="student-email"
+                className="block text-[11px] font-semibold uppercase tracking-wider text-[#A1A6B0] mb-1.5"
               >
-                Registration No
+                University Email
               </label>
-              <input
-                id="student-reg"
-                name="registration_no"
-                type="text"
-                required
-                minLength={4}
-                spellCheck={false}
-                autoCapitalize="characters"
-                enterKeyHint="next"
-                placeholder="25BCE10421"
-                value={regNo}
-                onChange={(e) => setRegNo(e.target.value.toUpperCase())}
-                className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-base sm:text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
-              />
+              <div className="relative">
+                <Mail
+                  className="w-4 h-4 text-[#A1A6B0] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  strokeWidth={1.75}
+                />
+                <input
+                  id="student-email"
+                  name="email"
+                  type="email"
+                  required
+                  spellCheck={false}
+                  autoComplete="username"
+                  enterKeyHint="next"
+                  placeholder="Enter your university email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  aria-invalid={errorMsg ? "true" : "false"}
+                  className="w-full pl-10 pr-4 py-3 rounded-xl bg-[#101216]/95 border border-[#292D35] text-base sm:text-sm text-[#F5F5F5] placeholder-[#A1A6B0]/65 focus:outline-none focus:border-[#FFC400] focus:ring-1 focus:ring-[#FFC400]/35 transition-all"
+                />
+              </div>
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="student-reg"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-[#A1A6B0] mb-1.5"
+                >
+                  Registration No
+                </label>
+                <div className="relative">
+                  <Hash
+                    className="w-4 h-4 text-[#A1A6B0] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    strokeWidth={1.75}
+                  />
+                  <input
+                    id="student-reg"
+                    name="registration_no"
+                    type="text"
+                    required
+                    minLength={4}
+                    spellCheck={false}
+                    autoCapitalize="characters"
+                    enterKeyHint="next"
+                    placeholder="25BCE10421"
+                    value={regNo}
+                    onChange={(e) => setRegNo(e.target.value.toUpperCase())}
+                    className="w-full pl-9 pr-3 py-3 rounded-xl bg-[#101216]/95 border border-[#292D35] font-mono uppercase text-base sm:text-sm text-[#F5F5F5] placeholder:normal-case placeholder:font-sans placeholder-[#A1A6B0]/65 focus:outline-none focus:border-[#FFC400] focus:ring-1 focus:ring-[#FFC400]/35 transition-all"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="student-name"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-[#A1A6B0] mb-1.5"
+                >
+                  Full Name (Optional)
+                </label>
+                <div className="relative">
+                  <User
+                    className="w-4 h-4 text-[#A1A6B0] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    strokeWidth={1.75}
+                  />
+                  <input
+                    id="student-name"
+                    name="full_name"
+                    type="text"
+                    maxLength={120}
+                    enterKeyHint="next"
+                    placeholder="Your full name"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    className="w-full pl-9 pr-3 py-3 rounded-xl bg-[#101216]/95 border border-[#292D35] text-base sm:text-sm text-[#F5F5F5] placeholder-[#A1A6B0]/65 focus:outline-none focus:border-[#FFC400] focus:ring-1 focus:ring-[#FFC400]/35 transition-all"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={requestingCode}
+              onClick={handleRequestCode}
+              className="w-full py-2.5 rounded-xl border border-[#FFC400]/40 bg-[#FFC400]/10 hover:bg-[#FFC400]/18 disabled:opacity-60 text-[#FFE36E] font-semibold text-xs sm:text-sm tracking-wide flex items-center justify-center gap-2 transition-colors"
+            >
+              <KeyRound className="w-4 h-4" />
+              {requestingCode ? "Sending Request to Volunteers..." : "Request Verification Code"}
+            </button>
+
+            {requestedBanner && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="p-3 rounded-xl bg-[#12A88F]/12 border border-[#12A88F]/35 text-xs text-[#12A88F] flex items-start gap-2"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{requestedBanner}</span>
+              </div>
+            )}
 
             <div>
               <label
-                htmlFor="student-name"
-                className="block text-xs font-semibold uppercase tracking-wider text-[var(--tv-muted)] mb-1.5"
+                htmlFor="student-code"
+                className="block text-[11px] font-semibold uppercase tracking-wider text-[#A1A6B0] mb-1.5"
               >
-                Full Name (Optional)
+                One-Time Verification Code
               </label>
-              <input
-                id="student-name"
-                name="full_name"
-                type="text"
-                maxLength={120}
-                enterKeyHint="next"
-                placeholder="Your full name"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-base sm:text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
-              />
+              <div className="relative">
+                <Lock
+                  className="w-4 h-4 text-[#A1A6B0] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  strokeWidth={1.75}
+                />
+                <input
+                  id="student-code"
+                  name="login_code"
+                  type={showCode ? "text" : "password"}
+                  required
+                  minLength={4}
+                  maxLength={20}
+                  spellCheck={false}
+                  autoCapitalize="characters"
+                  autoComplete="one-time-code"
+                  enterKeyHint="done"
+                  placeholder="6-char code from volunteer"
+                  value={loginCode}
+                  onChange={(e) => setLoginCode(e.target.value.toUpperCase())}
+                  className="w-full pl-10 pr-11 py-3 rounded-xl bg-[#101216]/95 border border-[#292D35] font-mono uppercase text-base sm:text-sm text-[#F5F5F5] placeholder:normal-case placeholder:font-sans placeholder:tracking-normal placeholder-[#A1A6B0]/65 focus:outline-none focus:border-[#FFC400] focus:ring-1 focus:ring-[#FFC400]/35 transition-all tracking-widest"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCode((v) => !v)}
+                  aria-label={showCode ? "Hide verification code" : "Show verification code"}
+                  aria-pressed={!showCode}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#A1A6B0] hover:text-[#FFC400] transition-colors"
+                >
+                  {showCode ? <Eye className="w-4 h-4" strokeWidth={1.75} /> : <EyeOff className="w-4 h-4" strokeWidth={1.75} />}
+                </button>
+              </div>
             </div>
-          </div>
 
-          <button
-            type="button"
-            disabled={requestingCode}
-            onClick={handleRequestCode}
-            className="w-full py-2.5 rounded-lg border border-[#089981]/50 bg-[#089981]/10 hover:bg-[#089981]/20 disabled:opacity-60 text-[#089981] font-semibold text-xs sm:text-sm tracking-wide flex items-center justify-center gap-2 transition-colors"
-          >
-            <KeyRound className="w-4 h-4" />
-            {requestingCode ? "Sending Request to Volunteers..." : "Request Verification Code"}
-          </button>
+            {errorMsg && (
+              <div
+                role="alert"
+                aria-live="polite"
+                className="p-3 rounded-xl bg-[#DC4C5A]/12 border border-[#DC4C5A]/35 text-xs text-[#DC4C5A]"
+              >
+                {errorMsg}
+              </div>
+            )}
 
-          {requestedBanner && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="p-3 rounded-lg bg-[#089981]/10 border border-[#089981]/35 text-xs text-[#089981] flex items-start gap-2"
-            >
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{requestedBanner}</span>
-            </div>
-          )}
-
-          <div>
-            <label
-              htmlFor="student-code"
-              className="block text-xs font-semibold uppercase tracking-wider text-[var(--tv-muted)] mb-1.5"
-            >
-              One-Time Verification Code
-            </label>
-            <input
-              id="student-code"
-              name="login_code"
-              type="text"
-              required
-              minLength={4}
-              maxLength={20}
-              spellCheck={false}
-              autoCapitalize="characters"
-              autoComplete="one-time-code"
-              enterKeyHint="done"
-              placeholder="6-char code from volunteer"
-              value={loginCode}
-              onChange={(e) => setLoginCode(e.target.value.toUpperCase())}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-base sm:text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors tracking-widest"
-            />
-          </div>
-
-          {errorMsg && (
-            <div
-              role="alert"
-              aria-live="polite"
-              className="p-3 rounded-lg bg-[#F23645]/10 border border-[#F23645]/30 text-xs text-[#F23645]"
-            >
-              {errorMsg}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3 rounded-lg bg-[#2962FF] hover:bg-[#1E53E5] active:scale-[0.99] disabled:opacity-60 text-white font-semibold text-sm tracking-wide flex items-center justify-center gap-2 transition-all"
-          >
-            <Zap className="w-4 h-4 fill-current" />
-            {loading ? "Authenticating Wallet..." : "Enter Trading Floor"}
-          </button>
-        </form>
-
-        <div className="mt-6 pt-5 border-t border-[var(--tv-border)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--tv-muted)]">
-          <div className="flex items-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#089981]" />
-            <span>Port 443 Live</span>
-          </div>
-          <div className="flex items-center gap-4">
             <button
-              type="button"
-              onClick={onGoSemiAdmin}
-              className="text-[#2962FF] hover:text-[#1E53E5] font-medium inline-flex items-center gap-1 underline underline-offset-4 transition-colors"
+              type="submit"
+              disabled={loading}
+              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#FFC400] to-[#E5A900] hover:brightness-105 active:scale-[0.99] disabled:opacity-60 text-[#070809] font-bold text-sm sm:text-[15px] tracking-wide flex items-center justify-center gap-2 shadow-[0_6px_24px_rgba(255,196,0,0.22)] transition-all"
             >
-              <UserCheck className="w-3.5 h-3.5" />
-              Volunteer Desk
+              <span>{loading ? "Authenticating Wallet..." : "Enter Trading Floor"}</span>
+              <ArrowRight className="w-4 h-4" strokeWidth={2.25} />
             </button>
-            <button
-              type="button"
-              onClick={onGoAdmin}
-              className="text-[var(--tv-muted)] hover:text-[var(--tv-text)] underline underline-offset-4 transition-colors"
-            >
-              Admin Command Desk
-            </button>
+          </form>
+
+          <div className="mt-5 pt-4 border-t border-[#292D35] flex flex-wrap items-center justify-between gap-2 text-xs text-[#A1A6B0]">
+            <div className="flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#12A88F]" />
+              <span>Port 443 Live</span>
+            </div>
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={onGoSemiAdmin}
+                className="text-[#FFC400] hover:text-[#FFE36E] font-medium inline-flex items-center gap-1 underline underline-offset-4 transition-colors"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                Volunteer Desk
+              </button>
+              <button
+                type="button"
+                onClick={onGoAdmin}
+                className="text-[#A1A6B0] hover:text-[#FFC400] underline underline-offset-4 transition-colors"
+              >
+                Admin Command Desk
+              </button>
+            </div>
           </div>
-        </div>
+        </section>
       </div>
     </div>
   );

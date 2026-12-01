@@ -63,14 +63,35 @@ export function useResolvedTheme(): ResolvedTheme {
   return theme;
 }
 
+export const GAI_CHART_PALETTE = {
+  dark: {
+    bg: "#090A0C",
+    text: "#A1A6B0",
+    grid: "rgba(245, 245, 245, 0.035)",
+    border: "#292D35",
+    crosshair: "#5A606D",
+    crosshairLabel: "#1B1F26",
+    accent: "#FFC400",
+  },
+  light: {
+    bg: "#F6F6F2",
+    text: "#5A606D",
+    grid: "rgba(15, 17, 21, 0.055)",
+    border: "#DCDDE2",
+    crosshair: "#8D93A0",
+    crosshairLabel: "#111317",
+    accent: "#E5A900",
+  },
+} as const;
+
 const BADGE_PALETTE = [
-  "#2962FF",
-  "#089981",
+  "#FFC400",
+  "#12A88F",
+  "#E5A900",
+  "#4C82EB",
   "#7E57C2",
-  "#F59E0B",
   "#EC4899",
   "#06B6D4",
-  "#6366F1",
   "#10B981",
 ];
 
