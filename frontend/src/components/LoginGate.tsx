@@ -114,7 +114,7 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
       />
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-black/65" />
 
-      <div className="relative z-10 w-full max-w-md bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-2xl p-7 shadow-2xl">
+      <div className="relative z-10 w-full max-w-md bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-2xl p-5 sm:p-7 shadow-2xl">
         <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-[#2962FF]/15 border border-[#2962FF]/35 flex items-center justify-center text-[#2962FF]">
@@ -162,7 +162,7 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               aria-invalid={errorMsg ? "true" : "false"}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-base sm:text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
             />
           </div>
 
@@ -182,10 +182,11 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
                 minLength={4}
                 spellCheck={false}
                 autoCapitalize="characters"
+                enterKeyHint="next"
                 placeholder="25BCE10421"
                 value={regNo}
                 onChange={(e) => setRegNo(e.target.value.toUpperCase())}
-                className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-base sm:text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
               />
             </div>
 
@@ -201,10 +202,11 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
                 name="full_name"
                 type="text"
                 maxLength={120}
+                enterKeyHint="next"
                 placeholder="Your full name"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] text-base sm:text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors"
               />
             </div>
           </div>
@@ -251,7 +253,7 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
               placeholder="6-char code from volunteer"
               value={loginCode}
               onChange={(e) => setLoginCode(e.target.value.toUpperCase())}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors tracking-widest"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-base sm:text-sm text-[var(--tv-text)] placeholder-[var(--tv-muted)]/60 focus:outline-none focus:border-[#2962FF] transition-colors tracking-widest"
             />
           </div>
 

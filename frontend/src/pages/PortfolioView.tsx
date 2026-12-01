@@ -93,7 +93,7 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
   };
 
   return (
-    <div className="flex-1 p-4 md:p-6 overflow-y-auto scroller bg-[var(--tv-bg)] text-[var(--tv-text)]">
+    <div className="flex-1 p-3 sm:p-4 md:p-6 pb-20 md:pb-6 overflow-y-auto scroller bg-[var(--tv-bg)] text-[var(--tv-text)]">
       <div className="max-w-7xl mx-auto space-y-5">
         {/* Clean Section Header */}
         <div className="flex items-baseline justify-between gap-4">
@@ -195,7 +195,91 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto scroller">
+            <>
+              {/* Mobile Cards (< sm) */}
+              <div className="sm:hidden divide-y divide-[var(--tv-border)]">
+                {holdings.map((h) => {
+                  const key = `${h.symbol}-${h.position_type}`;
+                  const info = stocks[h.symbol];
+                  const isProfit = h.unrealized_pnl >= 0;
+                  const exitVerb = h.position_type === "LONG" ? "Sell" : "Cover";
+                  return (
+                    <div key={key} className="p-3.5 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <CompanyIcon
+                            symbol={h.symbol}
+                            companyName={info?.company_name}
+                            sector={info?.sector}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-sm text-[var(--tv-text)]">{h.symbol}</span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  h.position_type === "LONG"
+                                    ? "bg-[#12A88F]/12 text-[#12A88F]"
+                                    : "bg-[#D99A38]/12 text-[#D99A38]"
+                                }`}
+                              >
+                                {h.position_type}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[var(--tv-muted)] truncate">
+                              {info?.company_name || h.symbol}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onOpenTickerInFloor(h.symbol)}
+                            className="px-2 py-1 rounded-md bg-[var(--tv-bg)] border border-[var(--tv-border)] text-[var(--tv-text)] text-[11px] font-medium inline-flex items-center gap-1"
+                          >
+                            Chart <ArrowUpRight className="w-3 h-3" strokeWidth={1.75} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={exitingKey === key}
+                            onClick={() => handleExitPosition(h)}
+                            title={`${exitVerb} all ${h.quantity} shares`}
+                            className="px-2 py-1 rounded-md bg-[#DC4C5A]/12 hover:bg-[#DC4C5A] text-[#DC4C5A] hover:text-white text-[11px] font-semibold transition-colors disabled:opacity-50"
+                          >
+                            {exitingKey === key ? "Closing..." : "Close"}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums bg-[var(--tv-bg)] rounded-lg p-2.5 border border-[var(--tv-border)]">
+                        <div>
+                          <span className="text-[10px] text-[var(--tv-muted)] block">Qty · Avg Entry</span>
+                          <span className="text-[var(--tv-text)]">
+                            {h.quantity}/40 @ ₹{h.avg_entry_price.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[10px] text-[var(--tv-muted)] block">Last · Value</span>
+                          <span className="text-[var(--tv-text)]">
+                            ₹{h.current_price.toFixed(2)} · ₹{formatInr(h.market_value)}
+                          </span>
+                        </div>
+                        <div className="col-span-2 flex items-center justify-between pt-1 border-t border-[var(--tv-border)]/60">
+                          <span className="text-[10px] text-[var(--tv-muted)]">Unrealized P&amp;L</span>
+                          <span className={`font-semibold ${isProfit ? "text-[#12A88F]" : "text-[#DC4C5A]"}`}>
+                            {isProfit ? "+" : ""}₹{formatInr(h.unrealized_pnl)} ({isProfit ? "+" : ""}
+                            {h.pnl_pct.toFixed(2)}%)
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop & Tablet Table (sm+) */}
+              <div className="hidden sm:block overflow-x-auto scroller">
               <table className="w-full text-left border-separate border-spacing-0 text-xs">
                 <thead className="bg-[var(--tv-bg)] text-[10px] uppercase tracking-wider text-[var(--tv-muted)]">
                   <tr>
@@ -291,6 +375,7 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </section>
 
@@ -311,7 +396,60 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto scroller max-h-[320px]">
+            <>
+              {/* Mobile Order History Cards (< sm) */}
+              <div className="sm:hidden divide-y divide-[var(--tv-border)]">
+                {transactions.map((t) => {
+                  const info = stocks[t.symbol];
+                  return (
+                    <div key={t.id} className="p-3.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenTickerInFloor(t.symbol)}
+                          className="flex items-center gap-2 text-left min-w-0"
+                        >
+                          <CompanyIcon
+                            symbol={t.symbol}
+                            companyName={info?.company_name}
+                            sector={info?.sector}
+                            size="sm"
+                          />
+                          <span className="font-mono font-semibold text-xs text-[var(--tv-text)]">{t.symbol}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono font-semibold text-[10px] ${getActionBadgeClass(
+                              t.action
+                            )}`}
+                          >
+                            {t.action}
+                          </span>
+                        </button>
+                        <span className="font-mono text-[10px] text-[var(--tv-muted)] tabular-nums shrink-0">
+                          {new Date(t.created_at).toLocaleTimeString("en-IN", { hour12: false })}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs font-mono tabular-nums">
+                        <span className="text-[var(--tv-text)]">
+                          {t.quantity} @ ₹{t.execution_price.toFixed(2)}
+                        </span>
+                        <span className="text-[var(--tv-muted)]">₹{formatInr(t.total_amount)}</span>
+                      </div>
+                      {t.realized_pnl !== 0 && (
+                        <div
+                          className={`text-xs font-mono font-semibold text-right tabular-nums ${
+                            t.realized_pnl > 0 ? "text-[#12A88F]" : "text-[#DC4C5A]"
+                          }`}
+                        >
+                          Realized: {t.realized_pnl > 0 ? "+" : ""}₹{formatInr(t.realized_pnl)}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop & Tablet Table (sm+) */}
+              <div className="hidden sm:block overflow-x-auto scroller max-h-[320px]">
               <table className="w-full text-left border-separate border-spacing-0 text-xs">
                 <thead className="sticky top-0 bg-[var(--tv-bg)] text-[10px] uppercase tracking-wider text-[var(--tv-muted)]">
                   <tr>
@@ -387,6 +525,7 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </section>
       </div>

@@ -1,5 +1,5 @@
 import { KeyboardEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Clock, History, Radio } from "lucide-react";
+import { ArrowRight, Clock, History, Radio, ZoomIn, ZoomOut } from "lucide-react";
 import {
   ColorType,
   CrosshairMode,
@@ -62,6 +62,12 @@ function formatIstClock(unixSec: number): string {
 
 const LIVE_RIGHT_OFFSET = 6;
 const MIN_HANDLE_PCT = 6;
+const CHART_TIMEFRAMES: Array<{ sec: TimeframeSec; label: string }> = [
+  { sec: 5, label: "5s" },
+  { sec: 15, label: "15s" },
+  { sec: 30, label: "30s" },
+  { sec: 60, label: "1m" },
+];
 
 const CHART_PALETTE = {
   dark: {
@@ -126,6 +132,7 @@ export function CandlestickChart() {
   const holdings = useMarketStore((s) => s.portfolio?.holdings);
   const isMarketOpen = useMarketStore((s) => s.isMarketOpen);
   const timeframeSec = useMarketStore((s) => s.timeframeSec);
+  const setTimeframeSec = useMarketStore((s) => s.setTimeframeSec);
   const rawBars = useMarketStore((s) => s.candles[s.selectedSymbol]);
   const chartMarkers = useMarketStore((s) => s.chartMarkers);
   const magnetCrosshair = useMarketStore((s) => s.magnetCrosshair);
@@ -826,30 +833,52 @@ export function CandlestickChart() {
   return (
     <div className="flex flex-col w-full h-full min-h-[240px] sm:min-h-[320px] lg:min-h-0 bg-[var(--tv-bg)] select-none">
       {/* Clean Dedicated Chart Header Bar */}
-      <div className="min-h-9 px-3 lg:px-4 py-1 border-b border-[var(--tv-border)]/70 bg-[var(--tv-bg)] flex flex-wrap items-center justify-between gap-x-4 gap-y-1 shrink-0">
-        <div className="flex items-center gap-2 text-xs min-w-0">
-          <CompanyIcon
-            symbol={selectedSymbol}
-            companyName={stock?.company_name}
-            sector={stock?.sector}
-            size="sm"
-          />
-          <span className="font-mono font-bold text-[var(--tv-text)]">{selectedSymbol}</span>
-          <span className="text-[var(--tv-muted)] hidden sm:inline truncate">
-            {stock?.company_name || selectedSymbol}
-          </span>
-          <span className="text-[var(--tv-border)]">·</span>
-          <span className="font-mono text-[11px] font-medium text-[var(--tv-muted)]">{tfLabel}</span>
-          <span
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium ${
-              isMarketOpen
-                ? "bg-[#12A88F]/12 text-[#12A88F]"
-                : "bg-[#DC4C5A]/12 text-[#DC4C5A]"
-            }`}
-          >
-            <span className={`w-1.5 h-1.5 rounded-full ${isMarketOpen ? "bg-[#12A88F]" : "bg-[#DC4C5A]"}`} />
-            {isMarketOpen ? "Live" : "Paused"}
-          </span>
+      <div className="min-h-9 px-2.5 sm:px-3 lg:px-4 py-1.5 sm:py-1 border-b border-[var(--tv-border)]/70 bg-[var(--tv-bg)] flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 shrink-0">
+        <div className="flex items-center justify-between gap-2 text-xs min-w-0 w-full sm:w-auto">
+          <div className="flex items-center gap-2 min-w-0">
+            <CompanyIcon
+              symbol={selectedSymbol}
+              companyName={stock?.company_name}
+              sector={stock?.sector}
+              size="sm"
+            />
+            <span className="font-mono font-bold text-[var(--tv-text)]">{selectedSymbol}</span>
+            <span className="text-[var(--tv-muted)] hidden sm:inline truncate">
+              {stock?.company_name || selectedSymbol}
+            </span>
+            <span className="text-[var(--tv-border)] hidden lg:inline">·</span>
+            <span className="font-mono text-[11px] font-medium text-[var(--tv-muted)] hidden lg:inline">
+              {tfLabel}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium ${
+                isMarketOpen
+                  ? "bg-[#12A88F]/12 text-[#12A88F]"
+                  : "bg-[#DC4C5A]/12 text-[#DC4C5A]"
+              }`}
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${isMarketOpen ? "bg-[#12A88F]" : "bg-[#DC4C5A]"}`} />
+              {isMarketOpen ? "Live" : "Paused"}
+            </span>
+          </div>
+
+          {/* Mobile & Tablet Inline Timeframe Controls (desktop uses top bar) */}
+          <div className="flex lg:hidden items-center gap-0.5 p-0.5 rounded-md bg-[var(--tv-surface)] border border-[var(--tv-border)] shrink-0">
+            {CHART_TIMEFRAMES.map((tf) => (
+              <button
+                key={tf.sec}
+                type="button"
+                onClick={() => setTimeframeSec(tf.sec)}
+                className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors ${
+                  timeframeSec === tf.sec
+                    ? "bg-[#5689E8]/15 text-[#5689E8] font-semibold"
+                    : "text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
+                }`}
+              >
+                {tf.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono tabular-nums">
@@ -888,7 +917,7 @@ export function CandlestickChart() {
       </div>
 
       {/* Horizontal Chart History Navigation Slider */}
-      <div className="h-7 border-t border-[var(--tv-border)]/80 bg-[var(--tv-bg)] px-3 lg:px-4 flex items-center gap-2.5 text-[10px] font-mono shrink-0">
+      <div className="h-8 sm:h-7 border-t border-[var(--tv-border)]/80 bg-[var(--tv-bg)] px-2.5 sm:px-3 lg:px-4 flex items-center gap-2 sm:gap-2.5 text-[10px] font-mono shrink-0">
         <span
           title="Oldest loaded candle timestamp"
           className="text-[var(--tv-muted)] tabular-nums shrink-0 hidden sm:inline-flex items-center gap-1"
@@ -912,7 +941,7 @@ export function CandlestickChart() {
           onPointerCancel={finishSliderDrag}
           onKeyDown={handleSliderKeyDown}
           title="Drag left for older candles, right for latest candles (Arrow keys / Home / End supported)"
-          className="relative flex-1 h-5 flex items-center cursor-pointer touch-none group focus:outline-none"
+          className="relative flex-1 h-7 sm:h-5 flex items-center cursor-pointer touch-none group focus:outline-none"
         >
           {/* Base History Track */}
           <div className="relative w-full h-2.5 rounded-full bg-[var(--tv-surface)] border border-[var(--tv-border)] overflow-hidden">
@@ -969,8 +998,8 @@ export function CandlestickChart() {
       </div>
 
       {/* Bottom Range & Scale Bar */}
-      <div className="h-8 border-t border-[var(--tv-border)] bg-[var(--tv-surface)] px-3 lg:px-4 flex items-center justify-between gap-2 text-[11px] shrink-0">
-        <div className="flex items-center gap-1">
+      <div className="h-9 sm:h-8 border-t border-[var(--tv-border)] bg-[var(--tv-surface)] px-2.5 sm:px-3 lg:px-4 flex items-center justify-between gap-2 text-[11px] shrink-0 overflow-x-auto scroller">
+        <div className="flex items-center gap-1 shrink-0">
           {[
             { label: "10m", cmd: "RANGE_10M" as const, title: "Last 10 minutes" },
             { label: "30m", cmd: "RANGE_30M" as const, title: "Last 30 minutes" },
@@ -982,14 +1011,32 @@ export function CandlestickChart() {
               type="button"
               title={btn.title}
               onClick={() => dispatchChartCommand(btn.cmd)}
-              className="px-2 py-0.5 rounded-md font-medium text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] transition-colors"
+              className="px-2 py-1 sm:py-0.5 rounded-md font-medium text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] transition-colors"
             >
               {btn.label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => dispatchChartCommand("ZOOM_IN")}
+            title="Zoom In"
+            aria-label="Zoom in chart"
+            className="lg:hidden p-1 rounded-md text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] transition-colors"
+          >
+            <ZoomIn className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
+            onClick={() => dispatchChartCommand("ZOOM_OUT")}
+            title="Zoom Out"
+            aria-label="Zoom out chart"
+            className="lg:hidden p-1 rounded-md text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] transition-colors"
+          >
+            <ZoomOut className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </button>
         </div>
 
-        <div className="flex items-center gap-2 font-mono">
+        <div className="flex items-center gap-1.5 sm:gap-2 font-mono shrink-0">
           <span className="text-[var(--tv-muted)] tabular-nums hidden sm:inline-flex items-center gap-1">
             <Clock className="w-3 h-3" strokeWidth={1.75} />
             {clockText} IST
