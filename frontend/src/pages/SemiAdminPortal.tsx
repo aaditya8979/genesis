@@ -296,7 +296,9 @@ export function SemiAdminPortal({ onOpenTerminal, onLogout }: Props) {
           <button
             type="button"
             onClick={() => {
+              void apiFetch("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
               resetSession();
+              toast.info("Signed out cleanly. You can log back in anytime with your check-in code or request a fresh one.");
               onLogout();
             }}
             title="Sign Out"

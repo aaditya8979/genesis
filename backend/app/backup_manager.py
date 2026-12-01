@@ -206,6 +206,8 @@ async def build_full_snapshot(db: AsyncSession, incremental_tx: bool = True) -> 
                 "semi_admin_code_enc": getattr(u, "semi_admin_code_enc", None),
                 "login_code_hash": getattr(u, "login_code_hash", None),
                 "active_login_code_enc": getattr(u, "active_login_code_enc", None),
+                "last_login_code_hash": getattr(u, "last_login_code_hash", None),
+                "last_login_code_enc": getattr(u, "last_login_code_enc", None),
                 "semi_admin_issued_by": getattr(u, "semi_admin_issued_by", None),
                 "login_code_issued_at": u.login_code_issued_at.isoformat() if getattr(u, "login_code_issued_at", None) else None,
                 "verification_requested_at": u.verification_requested_at.isoformat() if getattr(u, "verification_requested_at", None) else None,
@@ -488,6 +490,10 @@ async def _apply_snapshot_restore_db(
                 target.login_code_hash = udata["login_code_hash"]
             if "active_login_code_enc" in udata:
                 target.active_login_code_enc = udata["active_login_code_enc"]
+            if "last_login_code_hash" in udata:
+                target.last_login_code_hash = udata["last_login_code_hash"]
+            if "last_login_code_enc" in udata:
+                target.last_login_code_enc = udata["last_login_code_enc"]
             if "semi_admin_issued_by" in udata:
                 target.semi_admin_issued_by = udata["semi_admin_issued_by"]
             if "verification_requested_at" in udata:
@@ -509,6 +515,8 @@ async def _apply_snapshot_restore_db(
                 semi_admin_code_enc=udata.get("semi_admin_code_enc"),
                 login_code_hash=udata.get("login_code_hash"),
                 active_login_code_enc=udata.get("active_login_code_enc"),
+                last_login_code_hash=udata.get("last_login_code_hash"),
+                last_login_code_enc=udata.get("last_login_code_enc"),
                 semi_admin_issued_by=udata.get("semi_admin_issued_by"),
                 login_code_issued_at=_parse_iso_dt(udata["login_code_issued_at"]) if udata.get("login_code_issued_at") else None,
                 verification_requested_at=_parse_iso_dt(udata["verification_requested_at"]) if udata.get("verification_requested_at") else None,

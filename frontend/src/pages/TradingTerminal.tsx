@@ -27,6 +27,8 @@ import { CandlestickChart } from "../components/CandlestickChart";
 import { ExecutionDock } from "../components/ExecutionDock";
 import { HoldingsBlotter } from "../components/HoldingsBlotter";
 import { WatchlistSidebar } from "../components/WatchlistSidebar";
+import { toast } from "sonner";
+import { apiFetch } from "../lib/gateway";
 import { toggleColorScheme, useResolvedTheme } from "../lib/theme";
 import { TimeframeSec } from "../lib/types";
 import { useMarketStore } from "../store/useMarketStore";
@@ -439,7 +441,9 @@ export function TradingTerminal({ onLogout, onGoSemiAdmin, onGoAdmin }: Props) {
             <button
               type="button"
               onClick={() => {
+                void apiFetch("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
                 resetSession();
+                toast.info("Signed out cleanly. You can sign back in with your check-in code or request a fresh one.");
                 onLogout();
               }}
               title="Sign Out"

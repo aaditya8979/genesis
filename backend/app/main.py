@@ -33,6 +33,7 @@ from app.auth import (
     get_current_user,
     get_ws_client_key,
     hash_login_code,
+    request_code_ip_limiter,
     semi_admin_code_limiter,
     student_code_limiter,
     student_ip_limiter,
@@ -349,6 +350,10 @@ async def ensure_schema_migrations(conn) -> None:
             await conn.execute(text("ALTER TABLE users ADD COLUMN semi_admin_code_enc VARCHAR(256)"))
         if "active_login_code_enc" not in u_cols:
             await conn.execute(text("ALTER TABLE users ADD COLUMN active_login_code_enc VARCHAR(256)"))
+        if "last_login_code_hash" not in u_cols:
+            await conn.execute(text("ALTER TABLE users ADD COLUMN last_login_code_hash VARCHAR(128)"))
+        if "last_login_code_enc" not in u_cols:
+            await conn.execute(text("ALTER TABLE users ADD COLUMN last_login_code_enc VARCHAR(256)"))
         if "semi_admin_issued_by" not in u_cols:
             await conn.execute(text("ALTER TABLE users ADD COLUMN semi_admin_issued_by VARCHAR(255)"))
         if "verification_requested_at" not in u_cols:
@@ -373,6 +378,8 @@ async def ensure_schema_migrations(conn) -> None:
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS semi_admin_code_hash VARCHAR(128)"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS semi_admin_code_enc VARCHAR(256)"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS active_login_code_enc VARCHAR(256)"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_code_hash VARCHAR(128)"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_code_enc VARCHAR(256)"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS semi_admin_issued_by VARCHAR(255)"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_requested_at TIMESTAMPTZ"))
         await conn.execute(text("ALTER TABLE holdings ADD COLUMN IF NOT EXISTS locked_collateral NUMERIC(14, 2) NOT NULL DEFAULT 0.00"))
@@ -885,7 +892,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
     allow_credentials=bool(origins and origins != ["*"]),
-    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Admin-Secret", "X-Sync-Secret"],
 )
 
@@ -942,7 +949,7 @@ async def request_verification_code(
     reg_no = body.registration_no
     client_ip = get_client_key(request)
     ip_key = f"req_code:{client_ip}"
-    student_ip_limiter.check_or_raise(ip_key)
+    request_code_ip_limiter.check_or_raise(ip_key)
 
     dummy_demo_reg = (settings.DUMMY_DEMO_REG_NO or "").strip().upper()
     if (
@@ -952,7 +959,7 @@ async def request_verification_code(
         or reg_no == "24BCE9001"
         or (dummy_demo_reg and reg_no == dummy_demo_reg)
     ):
-        student_ip_limiter.record_failure(ip_key)
+        request_code_ip_limiter.record_failure(ip_key)
         raise HTTPException(
             status_code=403,
             detail="Bot or dummy demo accounts cannot request volunteer verification codes.",
@@ -961,19 +968,19 @@ async def request_verification_code(
     u_reg = (await db.execute(select(User).where(User.registration_no == reg_no))).scalar_one_or_none()
     u_email = (await db.execute(select(User).where(func.lower(User.email) == email))).scalar_one_or_none()
     if u_reg is not None and u_email is not None and u_reg.id != u_email.id:
-        student_ip_limiter.record_failure(ip_key)
+        request_code_ip_limiter.record_failure(ip_key)
         raise HTTPException(
             status_code=409,
             detail="Registration number and university email belong to different accounts.",
         )
     if u_reg is not None and u_reg.email.lower() != email:
-        student_ip_limiter.record_failure(ip_key)
+        request_code_ip_limiter.record_failure(ip_key)
         raise HTTPException(
             status_code=401,
             detail="Email does not match the registered account for this Registration Number.",
         )
     if u_email is not None and u_email.registration_no != reg_no:
-        student_ip_limiter.record_failure(ip_key)
+        request_code_ip_limiter.record_failure(ip_key)
         raise HTTPException(
             status_code=409,
             detail="This university email is already linked to a different Registration Number.",
@@ -1211,13 +1218,17 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
                 )
 
             # Consume the one-time access code atomically with WHERE check before issuing JWT
+            # Save as last_login_code_* so an explicit Sign Out restores re-entry with their verified code.
             expected_hash = locked_user.login_code_hash
+            expected_enc = getattr(locked_user, "active_login_code_enc", None)
             upd_res = await db.execute(
                 update(User)
                 .where(User.id == locked_user.id, User.login_code_hash == expected_hash)
                 .values(
                     login_code_hash=None,
                     active_login_code_enc=None,
+                    last_login_code_hash=expected_hash,
+                    last_login_code_enc=expected_enc,
                     semi_admin_issued_by=None,
                     login_code_issued_at=None,
                     verification_requested_at=None,
@@ -1232,6 +1243,8 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
                 )
             locked_user.login_code_hash = None
             locked_user.active_login_code_enc = None
+            locked_user.last_login_code_hash = expected_hash
+            locked_user.last_login_code_enc = expected_enc
             locked_user.semi_admin_issued_by = None
             locked_user.login_code_issued_at = None
             locked_user.verification_requested_at = None
@@ -1272,6 +1285,32 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
         },
         "portfolio": portfolio,
     }
+
+
+@app.post("/api/v1/auth/logout")
+async def student_logout(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Restore a verified participant's login pass on explicit Sign Out so they can log back in smoothly."""
+    if user.role == "PARTICIPANT" and user.cohort == "REAL":
+        async with _user_locks[user.id]:
+            u_stmt = select(User).where(User.id == user.id).execution_options(populate_existing=True)
+            locked = (await db.execute(u_stmt)).scalar_one_or_none()
+            if locked is not None:
+                if getattr(locked, "last_login_code_hash", None) and not locked.login_code_hash:
+                    locked.login_code_hash = locked.last_login_code_hash
+                    locked.active_login_code_enc = getattr(locked, "last_login_code_enc", None)
+                    locked.login_code_issued_at = datetime.now(timezone.utc)
+                elif not locked.login_code_hash and getattr(locked, "verification_requested_at", None) is None:
+                    locked.verification_requested_at = datetime.now(timezone.utc)
+                await db.commit()
+                student_code_limiter.clear(f"login:{locked.registration_no}")
+                student_ip_reg_limiter.clear_matching(f":{locked.registration_no}")
+                _invalidate_overview_cache()
+                bump_ledger_version()
+                await _notify_checkin_listeners(db)
+    return {"status": "LOGGED_OUT"}
 
 
 @app.post("/api/v1/auth/admin-login")
@@ -1559,6 +1598,7 @@ async def admin_issue_login_code(reg_no: str, _admin=Depends(verify_admin), db: 
     ))
     await db.commit()
     student_code_limiter.clear(f"login:{clean_reg}")
+    student_ip_reg_limiter.clear_matching(f":{clean_reg}")
     bump_ledger_version()
     _invalidate_overview_cache()
     await _notify_checkin_listeners(db)
@@ -1568,6 +1608,42 @@ async def admin_issue_login_code(reg_no: str, _admin=Depends(verify_admin), db: 
         "full_name": user.full_name,
         "login_code": raw_code,
     }
+
+
+@app.delete("/api/v1/admin/user/{reg_no}")
+async def admin_delete_user(
+    reg_no: str,
+    _admin=Depends(verify_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Remove a REAL test/participant account cleanly so they can re-register from scratch."""
+    try:
+        clean_reg = _clean_reg_no(reg_no)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    user = (await db.execute(select(User).where(User.registration_no == clean_reg))).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"Participant {clean_reg} not found")
+    if user.role != "PARTICIPANT" or user.cohort != "REAL":
+        raise HTTPException(status_code=400, detail="Only REAL participant accounts can be removed here")
+
+    await db.execute(delete(Transaction).where(Transaction.user_id == user.id))
+    await db.execute(delete(Holding).where(Holding.user_id == user.id))
+    await db.execute(delete(Wallet).where(Wallet.user_id == user.id))
+    await db.execute(delete(User).where(User.id == user.id))
+    db.add(AdminAuditLog(
+        action_type="DELETE_PARTICIPANT",
+        details=f"Removed test/participant {clean_reg} ({user.email})",
+    ))
+    await db.commit()
+    student_code_limiter.clear(f"login:{clean_reg}")
+    student_ip_reg_limiter.clear_matching(f":{clean_reg}")
+    invalidate_backup_cache()
+    bump_ledger_version()
+    _invalidate_overview_cache()
+    await _notify_checkin_listeners(db)
+    return {"status": "DELETED", "registration_no": clean_reg}
 
 
 @app.post("/api/v1/admin/semi-admin/assign")
@@ -1788,6 +1864,8 @@ async def semi_admin_issue_student_code(
             user.full_name = name_val
         user.login_code_hash = hash_login_code(raw_code)
         user.active_login_code_enc = encrypt_code(raw_code)
+        user.last_login_code_hash = None
+        user.last_login_code_enc = None
         user.semi_admin_issued_by = volunteer.email
         user.login_code_issued_at = now
         user.verification_requested_at = None
@@ -1822,6 +1900,7 @@ async def semi_admin_issue_student_code(
     ))
     await db.commit()
     student_code_limiter.clear(f"login:{reg_no}")
+    student_ip_reg_limiter.clear_matching(f":{reg_no}")
     bump_ledger_version()
     _invalidate_overview_cache()
     await _notify_checkin_listeners(db)

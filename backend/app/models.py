@@ -37,6 +37,8 @@ class User(Base):
     semi_admin_code_enc: Mapped[str | None] = mapped_column(String(256), nullable=True)
     login_code_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
     active_login_code_enc: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    last_login_code_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_login_code_enc: Mapped[str | None] = mapped_column(String(256), nullable=True)
     semi_admin_issued_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
     login_code_issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     verification_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

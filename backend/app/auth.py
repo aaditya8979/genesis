@@ -122,9 +122,14 @@ class FailedAttemptLimiter:
     def clear(self, key: str) -> None:
         self._failures.pop(key, None)
 
+    def clear_matching(self, suffix: str) -> None:
+        for k in [k for k in self._failures if k.endswith(suffix)]:
+            self._failures.pop(k, None)
+
 
 admin_auth_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=5, global_max_failures=None)
 semi_admin_code_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=10)
+request_code_ip_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=200)
 student_code_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=15)
 student_ip_reg_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=5)
 student_ip_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=25)

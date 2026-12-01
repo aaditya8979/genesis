@@ -799,6 +799,23 @@ export function AdminPortal({ onBackTerminal }: Props) {
     }
   };
 
+  const handleDeleteUser = async (regNo: string, email: string) => {
+    const ok = window.confirm(
+      `Remove participant ${regNo} (${email})?\n\nThis deletes their account, wallet, and test trades so they can re-register cleanly.`
+    );
+    if (!ok) return;
+    try {
+      await apiFetch<any>(`/api/v1/admin/user/${encodeURIComponent(regNo)}`, { method: "DELETE" });
+      toast.success(`Removed ${regNo} cleanly`);
+      if (lookedUpUser?.user?.registration_no === regNo) {
+        setLookedUpUser(null);
+      }
+      fetchOverview();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to remove participant");
+    }
+  };
+
   const allParticipants = overview?.participants || [];
   const realParticipants = useMemo(
     () => allParticipants.filter((p: any) => (p.cohort || "REAL") === "REAL"),
@@ -1842,6 +1859,16 @@ export function AdminPortal({ onBackTerminal }: Props) {
                           >
                             {p.is_frozen ? "Unfreeze" : "Freeze"}
                           </button>
+                          {cohort === "REAL" && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteUser(p.registration_no, p.email)}
+                              title="Remove test participant cleanly so they can re-register"
+                              className="px-2 py-0.5 rounded bg-[var(--tv-bg)] border border-[#F23645]/35 hover:bg-[#F23645]/15 text-[#F23645] font-mono text-[10px] font-semibold"
+                            >
+                              Remove
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );

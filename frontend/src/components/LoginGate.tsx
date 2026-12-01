@@ -139,7 +139,7 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
         <p className="text-xs sm:text-sm text-[var(--tv-muted)] mb-5 leading-relaxed">
           Enter your official <span className="font-mono text-[var(--tv-text)]">@vitbhopal.ac.in</span> email and registration number, click{" "}
           <span className="text-[var(--tv-text)] font-semibold">Request Verification Code</span>, and sign in with the unique code issued by your volunteer desk for a{" "}
-          <span className="text-[var(--tv-text)] font-mono font-semibold">₹25,000.00</span> wallet.
+          <span className="text-[var(--tv-text)] font-mono font-semibold">₹25,000.00</span> wallet. Returning after signing out? Re-enter your check-in code or request a fresh one anytime.
         </p>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">

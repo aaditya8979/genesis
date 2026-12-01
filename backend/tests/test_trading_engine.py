@@ -673,6 +673,16 @@ def test_ws_frame_auth_delta_ticks_cors_and_poll_cache():
                 ws1.send_json({"type": "ping"})
                 assert ws1.receive_json()["type"] == "pong"
 
+        # Verify Cross-Site WebSocket Hijacking (CSWSH) Origin header check on /ws/market and /ws/admin
+        with pytest.raises(Exception):
+            with client.websocket_connect("/ws/market", headers={"Origin": "https://evil.example"}):
+                pass
+        with pytest.raises(Exception):
+            with client.websocket_connect("/ws/admin", headers={"Origin": "https://evil.example"}):
+                pass
+        with client.websocket_connect("/ws/market", headers={"Origin": "http://testserver"}) as ws_ok:
+            assert ws_ok.receive_json()["event"] == "SNAPSHOT"
+
 
 @pytest.mark.asyncio
 async def test_concurrent_same_stock_orders_concurrent_code_login_and_auth_lockouts():
@@ -934,22 +944,6 @@ async def test_security_hardening_cswsh_injection_privilege_and_forged_jwt():
         })).status_code == 422
 
 
-def test_ws_cswsh_origin_blocked():
-    """Verify Cross-Site WebSocket Hijacking (CSWSH) Origin header check on /ws/market and /ws/admin."""
-    from starlette.testclient import TestClient
-
-    with TestClient(app) as client:
-        with pytest.raises(Exception):
-            with client.websocket_connect("/ws/market", headers={"Origin": "https://evil.example"}):
-                pass
-        with pytest.raises(Exception):
-            with client.websocket_connect("/ws/admin", headers={"Origin": "https://evil.example"}):
-                pass
-        with client.websocket_connect("/ws/market", headers={"Origin": "http://testserver"}) as ws:
-            snap = ws.receive_json()
-            assert snap["event"] == "SNAPSHOT"
-
-
 @pytest.mark.asyncio
 async def test_open_test_access_code_and_full_market_reset(monkeypatch):
     """Verify OPEN_TEST_ACCESS_CODE (DUMMY26) admits anyone + dummy demo repeatedly, and reset wipes bot bloat."""
@@ -1168,6 +1162,68 @@ async def test_semi_admin_workflow_and_vitb_verification_queue():
         assert resume_res.json()["is_semi_admin"] is True
         assert (await ac.get("/api/v1/semi-admin/queue", headers=sa_headers)).status_code == 200
         assert (await ac.get("/api/v1/portfolio/me", headers=sa_headers)).json()["is_semi_admin"] is True
+
+
+@pytest.mark.asyncio
+async def test_returning_participant_logout_relogin_and_admin_delete():
+    """Verify signed-out participants can log straight back in cleanly, returning testers re-request codes, and admin can delete junk accounts."""
+    transport = ASGITransport(app=app)
+    admin_headers = {"X-Admin-Secret": ADMIN_TEST_KEY}
+
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        # 1. Pre-existing test user logs in with issued code
+        imp = await ac.post("/api/v1/admin/users/import-real", headers=admin_headers, json={
+            "participants": [{"email": "rejoin.user@vitbhopal.ac.in", "registration_no": "25BCE66601"}],
+        })
+        assert imp.status_code == 200
+        code = imp.json()["issued_codes"][0]["login_code"]
+
+        l1 = await ac.post("/api/v1/auth/login", json={
+            "email": "rejoin.user@vitbhopal.ac.in",
+            "registration_no": "25BCE66601",
+            "login_code": code,
+        })
+        assert l1.status_code == 200
+        tok1 = l1.json()["access_token"]
+
+        # Place a trade before logging out
+        t1 = await ac.post(
+            "/api/v1/trade/order",
+            headers={"Authorization": f"Bearer {tok1}"},
+            json={"symbol": "TMND", "action": "BUY", "quantity": 1, "client_order_id": "rejoin-t1"},
+        )
+        assert t1.status_code == 200
+
+        # 2. User clicks Sign Out -> explicit /auth/logout restores their verified pass seamlessly
+        lo = await ac.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {tok1}"})
+        assert lo.status_code == 200
+
+        # Same user signs right back in with the exact same code and keeps their exact holdings!
+        l2 = await ac.post("/api/v1/auth/login", json={
+            "email": "rejoin.user@vitbhopal.ac.in",
+            "registration_no": "25BCE66601",
+            "login_code": code,
+        })
+        assert l2.status_code == 200, l2.text
+        assert len(l2.json()["portfolio"]["holdings"]) == 1
+
+        # 3. Returning tested user without /logout can also call request-code anytime without 'already registered' error
+        req_again = await ac.post("/api/v1/auth/request-code", json={
+            "email": "rejoin.user@vitbhopal.ac.in",
+            "registration_no": "25BCE66601",
+        })
+        assert req_again.status_code == 200, req_again.text
+        assert req_again.json()["status"] == "REQUESTED"
+
+        # 4. Admin can remove a junk test account so that reg_no can register cleanly under official email
+        del_res = await ac.delete("/api/v1/admin/user/25BCE66601", headers=admin_headers)
+        assert del_res.status_code == 200
+        fresh_req = await ac.post("/api/v1/auth/request-code", json={
+            "email": "new.official@vitbhopal.ac.in",
+            "registration_no": "25BCE66601",
+        })
+        assert fresh_req.status_code == 200
+
 
 
 
