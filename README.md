@@ -1,6 +1,6 @@
-# GENESIS 2026 — Institutional Trading Engine & War Room
+# GENESIS 2026 — Institutional Trading Engine & War Room.
 
-High-throughput virtual stock exchange engineered for **1,000+ concurrent traders** behind campus Fortinet DPI firewalls.
+High-throughput virtual stock exchange engineered for **1,000+ concurrent traders** behind campus Fortinet DPI firewalls
 
 ## Architecture Highlights
 - **Single-Origin 3-Container Stack (`docker-compose.yml`):** Isolated `postgres:15-alpine`, `backend` (FastAPI + single `uvloop` worker sharing authoritative RAM state & Log-OU microstructure), and `nginx` (serves compiled Vite React Supercharts SPA + terminates Port 443 TLS/WSS + 32 MB upload limit).
