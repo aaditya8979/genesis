@@ -9,8 +9,8 @@ import { CompanyIcon } from "./CompanyIcon";
 function getActionBadgeClass(action: string): string {
   if (action === "BUY") return "bg-[#12A88F]/12 text-[#12A88F]";
   if (action === "SELL") return "bg-[#DC4C5A]/12 text-[#DC4C5A]";
-  if (action === "COVER") return "bg-[#5689E8]/12 text-[#5689E8]";
-  return "bg-[#D99A38]/12 text-[#D99A38]";
+  if (action === "COVER") return "bg-[#4C82EB]/15 text-[#4C82EB]";
+  return "bg-[#E5A900]/15 text-[#E5A900]";
 }
 
 export function HoldingsBlotter() {
@@ -79,9 +79,9 @@ export function HoldingsBlotter() {
   const holdings = portfolio?.holdings ?? [];
 
   return (
-    <section className="order-4 lg:order-none bg-[var(--tv-surface)] border-t border-[var(--tv-border)] flex flex-col min-w-0 shrink-0">
-      <div className="px-3 lg:px-4 border-b border-[var(--tv-border)] flex items-center justify-between h-9">
-        <div role="tablist" aria-label="Positions and order history" className="flex items-center gap-5 h-full">
+    <section className="order-4 lg:order-none bg-[var(--tv-chrome)] border-t border-[var(--tv-border)] flex flex-col min-w-0 shrink-0">
+      <div className="px-3 lg:px-4 bg-[var(--tv-chrome-secondary)] border-b border-[var(--tv-border)] flex items-center justify-between h-9">
+        <div role="tablist" aria-label="Positions and order history" className="flex items-center gap-4 sm:gap-5 h-full">
           <button
             type="button"
             role="tab"
@@ -90,10 +90,19 @@ export function HoldingsBlotter() {
               setActiveTab("POSITIONS");
               setCollapsed(false);
             }}
-            className="h-full px-0.5 text-xs font-medium text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors flex items-center gap-1.5"
+            className="group h-full px-0.5 text-xs font-medium text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors flex items-center gap-1.5"
           >
+            <span className={`w-[18px] h-[18px] gai-icon-plate ${activeTab === "POSITIONS" ? "gai-icon-plate-active" : ""}`}>
+              <Briefcase className="w-2.5 h-2.5" strokeWidth={1.9} />
+            </span>
             <span>Positions</span>
-            <span className="px-1.5 rounded bg-[var(--tv-bg)] text-[10px] font-mono text-[var(--tv-muted)] tabular-nums">
+            <span
+              className={`px-1.5 rounded text-[10px] font-mono tabular-nums transition-colors ${
+                activeTab === "POSITIONS"
+                  ? "bg-[var(--tv-yellow-tint)] text-[var(--tv-yellow-text)] font-semibold"
+                  : "bg-[var(--tv-bg)] text-[var(--tv-muted)]"
+              }`}
+            >
               {holdings.length}
             </span>
           </button>
@@ -105,10 +114,19 @@ export function HoldingsBlotter() {
               setActiveTab("ORDERS");
               setCollapsed(false);
             }}
-            className="h-full px-0.5 text-xs font-medium text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors flex items-center gap-1.5"
+            className="group h-full px-0.5 text-xs font-medium text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors flex items-center gap-1.5"
           >
+            <span className={`w-[18px] h-[18px] gai-icon-plate ${activeTab === "ORDERS" ? "gai-icon-plate-active" : ""}`}>
+              <History className="w-2.5 h-2.5" strokeWidth={1.9} />
+            </span>
             <span>Order History</span>
-            <span className="px-1.5 rounded bg-[var(--tv-bg)] text-[10px] font-mono text-[var(--tv-muted)] tabular-nums">
+            <span
+              className={`px-1.5 rounded text-[10px] font-mono tabular-nums transition-colors ${
+                activeTab === "ORDERS"
+                  ? "bg-[var(--tv-yellow-tint)] text-[var(--tv-yellow-text)] font-semibold"
+                  : "bg-[var(--tv-bg)] text-[var(--tv-muted)]"
+              }`}
+            >
               {transactions.length}
             </span>
           </button>
@@ -119,7 +137,7 @@ export function HoldingsBlotter() {
             title="Cash temporarily locked as 100% collateral for open SHORT positions. Released when you COVER."
             className="text-[11px] font-mono text-[var(--tv-muted)] tabular-nums hidden sm:inline-flex items-center gap-1 cursor-help"
           >
-            <Info className="w-3 h-3 opacity-80" strokeWidth={1.75} />
+            <Info className="w-3 h-3 text-[var(--tv-yellow-text)] opacity-85" strokeWidth={1.75} />
             <span>Escrow</span>{" "}
             <strong className="text-[var(--tv-text)] font-semibold">
               ₹{(portfolio?.collateral_locked ?? 0).toLocaleString("en-IN", {
@@ -133,7 +151,7 @@ export function HoldingsBlotter() {
             onClick={() => setCollapsed((v) => !v)}
             title={collapsed ? "Expand Panel" : "Collapse Panel"}
             aria-label={collapsed ? "Expand positions panel" : "Collapse positions panel"}
-            className="p-1 rounded-md hover:bg-[var(--tv-elevated)] text-[var(--tv-muted)] hover:text-[var(--tv-text)] transition-colors"
+            className="p-1 rounded-md hover:bg-[var(--tv-elevated)] text-[var(--tv-muted)] hover:text-[var(--tv-yellow-text)] active:scale-95 transition-all"
           >
             {collapsed ? (
               <ChevronUp className="w-4 h-4" strokeWidth={1.75} />
@@ -146,16 +164,19 @@ export function HoldingsBlotter() {
 
       {!collapsed && (
         <div
+          key={activeTab}
           tabIndex={0}
           role="region"
           aria-label="Portfolio holdings and orders"
-          className="overflow-auto scroller max-h-[210px] sm:max-h-[104px] lg:max-h-[132px] xl:max-h-[164px] 2xl:max-h-[188px] bg-[var(--tv-bg)]"
+          className="gai-panel-enter overflow-auto scroller max-h-[210px] sm:max-h-[104px] lg:max-h-[132px] xl:max-h-[164px] 2xl:max-h-[188px] bg-[var(--tv-chrome)]"
         >
           {activeTab === "POSITIONS" ? (
             holdings.length === 0 ? (
-              <div className="px-4 py-5 flex flex-col items-center justify-center text-center gap-1">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--tv-text)]">
-                  <Briefcase className="w-3.5 h-3.5 text-[var(--tv-muted)]" strokeWidth={1.75} />
+              <div className="px-4 py-5 flex flex-col items-center justify-center text-center gap-1.5">
+                <div className="flex items-center gap-2 text-xs font-medium text-[var(--tv-text)]">
+                  <span className="w-6 h-6 gai-icon-plate gai-icon-plate-active">
+                    <Briefcase className="w-3.5 h-3.5" strokeWidth={1.8} />
+                  </span>
                   <span>No open positions</span>
                 </div>
                 <p className="text-[11px] text-[var(--tv-muted)]">
@@ -190,7 +211,7 @@ export function HoldingsBlotter() {
                               className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                                 h.position_type === "LONG"
                                   ? "bg-[#12A88F]/12 text-[#12A88F]"
-                                  : "bg-[#D99A38]/12 text-[#D99A38]"
+                                  : "bg-[#E5A900]/15 text-[#E5A900]"
                               }`}
                             >
                               {h.position_type}
@@ -201,7 +222,7 @@ export function HoldingsBlotter() {
                             disabled={exitingKey === key}
                             onClick={() => handleQuickExit(h)}
                             title={`${exitLabel} all ${h.quantity} shares of ${h.symbol}`}
-                            className="px-2.5 py-1 rounded-md bg-[var(--tv-surface)] border border-[var(--tv-border)] hover:border-[#DC4C5A] hover:bg-[#DC4C5A] hover:text-white text-[11px] font-medium text-[var(--tv-text)] transition-colors disabled:opacity-50 shrink-0"
+                            className="px-2.5 py-1 rounded-md bg-[var(--tv-surface)] border border-[var(--tv-border)] hover:border-[#DC4C5A] hover:bg-[#DC4C5A] hover:text-white text-[11px] font-medium text-[var(--tv-text)] active:scale-95 transition-all disabled:opacity-50 shrink-0"
                           >
                             {exitingKey === key ? "Closing..." : "Close"}
                           </button>
@@ -220,7 +241,7 @@ export function HoldingsBlotter() {
                           <div className="text-right">
                             <span className="text-[10px] text-[var(--tv-muted)] block">Unrealized</span>
                             <span className={`font-semibold ${isProfit ? "text-[#12A88F]" : "text-[#DC4C5A]"}`}>
-                              {isProfit ? "+" : ""}₹{h.unrealized_pnl.toFixed(2)}
+                              {formatSignedInr(h.unrealized_pnl, true)}
                             </span>
                           </div>
                         </div>
@@ -231,7 +252,7 @@ export function HoldingsBlotter() {
 
                 {/* Desktop & Tablet Table (sm+) */}
                 <table className="hidden sm:table w-full text-left border-separate border-spacing-0 text-xs">
-                <thead className="sticky top-0 z-10 bg-[var(--tv-surface)] text-[10px] uppercase tracking-wider text-[var(--tv-muted)]">
+                <thead className="sticky top-0 z-10 bg-[var(--tv-bg-secondary)] text-[10px] uppercase tracking-wider text-[var(--tv-muted)]">
                   <tr>
                     <th className="py-2 px-4 border-b border-[var(--tv-border)] font-medium">Company</th>
                     <th className="py-2 px-3 border-b border-[var(--tv-border)] font-medium">Side</th>
@@ -253,10 +274,14 @@ export function HoldingsBlotter() {
                       <tr
                         key={key}
                         className={`transition-colors ${
-                          isSelected ? "bg-[var(--tv-elevated)]/65" : "hover:bg-[var(--tv-elevated)]/40"
+                          isSelected ? "bg-[var(--tv-elevated)]/75" : "hover:bg-[var(--tv-elevated)]/45"
                         }`}
                       >
-                        <th className="py-2 px-4 font-normal text-left">
+                        <th
+                          className={`py-2 px-4 font-normal text-left ${
+                            isSelected ? "shadow-[inset_2px_0_0_#FFC400]" : ""
+                          }`}
+                        >
                           <button
                             type="button"
                             onClick={() => setSelectedSymbol(h.symbol)}
@@ -270,8 +295,8 @@ export function HoldingsBlotter() {
                               size="sm"
                             />
                             <span
-                              className={`font-mono font-semibold group-hover:text-[#5689E8] transition-colors ${
-                                isSelected ? "text-[#5689E8]" : "text-[var(--tv-text)]"
+                              className={`font-mono font-semibold group-hover:text-[var(--tv-yellow-text)] transition-colors ${
+                                isSelected ? "text-[var(--tv-yellow-text)]" : "text-[var(--tv-text)]"
                               }`}
                             >
                               {h.symbol}
@@ -288,7 +313,7 @@ export function HoldingsBlotter() {
                             className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                               h.position_type === "LONG"
                                 ? "bg-[#12A88F]/12 text-[#12A88F]"
-                                : "bg-[#D99A38]/12 text-[#D99A38]"
+                                : "bg-[#E5A900]/15 text-[#E5A900]"
                             }`}
                           >
                             {h.position_type}
@@ -317,7 +342,7 @@ export function HoldingsBlotter() {
                             disabled={exitingKey === key}
                             onClick={() => handleQuickExit(h)}
                             title={`${exitLabel} all ${h.quantity} shares of ${h.symbol}`}
-                            className="px-2.5 py-1 rounded-md bg-[var(--tv-surface)] border border-[var(--tv-border)] hover:border-[#DC4C5A] hover:bg-[#DC4C5A] hover:text-white text-[11px] font-medium text-[var(--tv-text)] transition-colors disabled:opacity-50"
+                            className="px-2.5 py-1 rounded-md bg-[var(--tv-surface)] border border-[var(--tv-border)] hover:border-[#DC4C5A] hover:bg-[#DC4C5A] hover:text-white text-[11px] font-medium text-[var(--tv-text)] active:scale-95 transition-all disabled:opacity-50"
                           >
                             {exitingKey === key ? "Closing..." : "Close"}
                           </button>
@@ -332,7 +357,7 @@ export function HoldingsBlotter() {
           ) : transactions.length === 0 ? (
             <div className="px-4 py-5 flex flex-col items-center justify-center text-center gap-1">
               <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--tv-text)]">
-                <History className="w-3.5 h-3.5 text-[var(--tv-muted)]" strokeWidth={1.75} />
+                <History className="w-3.5 h-3.5 text-[var(--tv-yellow-text)]" strokeWidth={1.75} />
                 <span>No orders executed yet</span>
               </div>
               <p className="text-[11px] text-[var(--tv-muted)]">
@@ -391,7 +416,7 @@ export function HoldingsBlotter() {
                           }
                         >
                           {t.realized_pnl !== 0
-                            ? `${t.realized_pnl > 0 ? "+" : ""}₹${t.realized_pnl.toFixed(2)}`
+                            ? formatSignedInr(t.realized_pnl, true)
                             : `₹${t.total_amount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`}
                         </span>
                       </div>
@@ -402,7 +427,7 @@ export function HoldingsBlotter() {
 
               {/* Desktop & Tablet Table (sm+) */}
               <table className="hidden sm:table w-full text-left border-separate border-spacing-0 text-xs">
-              <thead className="sticky top-0 z-10 bg-[var(--tv-surface)] text-[10px] uppercase tracking-wider text-[var(--tv-muted)]">
+              <thead className="sticky top-0 z-10 bg-[var(--tv-bg-secondary)] text-[10px] uppercase tracking-wider text-[var(--tv-muted)]">
                 <tr>
                   <th className="py-2 px-4 border-b border-[var(--tv-border)] font-medium">Time</th>
                   <th className="py-2 px-3 border-b border-[var(--tv-border)] font-medium">Company</th>
@@ -417,7 +442,7 @@ export function HoldingsBlotter() {
                 {transactions.map((t) => {
                   const info = stocks[t.symbol];
                   return (
-                    <tr key={t.id} className="hover:bg-[var(--tv-elevated)]/40 transition-colors">
+                    <tr key={t.id} className="hover:bg-[var(--tv-elevated)]/45 transition-colors">
                       <td className="py-2 px-4 font-mono text-[11px] text-[var(--tv-muted)] tabular-nums">
                         {new Date(t.created_at).toLocaleTimeString("en-IN", {
                           hour12: false,
@@ -430,7 +455,7 @@ export function HoldingsBlotter() {
                         <button
                           type="button"
                           onClick={() => setSelectedSymbol(t.symbol)}
-                          className="flex items-center gap-2 hover:text-[#5689E8] transition-colors"
+                          className="flex items-center gap-2 group transition-colors"
                         >
                           <CompanyIcon
                             symbol={t.symbol}
@@ -438,7 +463,9 @@ export function HoldingsBlotter() {
                             sector={info?.sector}
                             size="sm"
                           />
-                          <span className="font-mono font-semibold text-[var(--tv-text)]">{t.symbol}</span>
+                          <span className="font-mono font-semibold text-[var(--tv-text)] group-hover:text-[var(--tv-yellow-text)] transition-colors">
+                            {t.symbol}
+                          </span>
                         </button>
                       </th>
                       <td className="py-2 px-3">

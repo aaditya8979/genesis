@@ -12,7 +12,7 @@ import {
   createChart,
 } from "lightweight-charts";
 import { CandleBar, TimeframeSec } from "../lib/types";
-import { useResolvedTheme } from "../lib/theme";
+import { GAI_CHART_PALETTE, useResolvedTheme } from "../lib/theme";
 import { useMarketStore } from "../store/useMarketStore";
 import { CompanyIcon } from "./CompanyIcon";
 
@@ -68,25 +68,6 @@ const CHART_TIMEFRAMES: Array<{ sec: TimeframeSec; label: string }> = [
   { sec: 30, label: "30s" },
   { sec: 60, label: "1m" },
 ];
-
-const CHART_PALETTE = {
-  dark: {
-    bg: "#000000",
-    text: "#9CA3AF",
-    grid: "rgba(255, 255, 255, 0.045)",
-    border: "#262626",
-    crosshair: "#525252",
-    crosshairLabel: "#141414",
-  },
-  light: {
-    bg: "#F6F8FB",
-    text: "#64748B",
-    grid: "rgba(15, 23, 42, 0.05)",
-    border: "#E2E8F0",
-    crosshair: "#94A3B8",
-    crosshairLabel: "#0F172A",
-  },
-};
 
 export function CandlestickChart() {
   const theme = useResolvedTheme();
@@ -253,7 +234,7 @@ export function CandlestickChart() {
     const el = containerRef.current;
     if (!el) return;
 
-    const pal = CHART_PALETTE[getInitialTheme()];
+    const pal = GAI_CHART_PALETTE[getInitialTheme()];
 
     const chart = createChart(el, {
       width: el.clientWidth || 920,
@@ -399,7 +380,7 @@ export function CandlestickChart() {
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    const pal = CHART_PALETTE[theme];
+    const pal = GAI_CHART_PALETTE[theme];
     const modeEnum =
       priceScaleMode === "LOG"
         ? PriceScaleMode.Logarithmic
@@ -594,7 +575,7 @@ export function CandlestickChart() {
         validMarkers.push({
           time: m.time as Time,
           position: "aboveBar",
-          color: m.color || "#D99A38",
+          color: m.color || "#FFC400",
           shape: "arrowDown",
           text: m.label.slice(0, 14),
         });
@@ -623,7 +604,7 @@ export function CandlestickChart() {
       const isLong = holding.position_type === "LONG";
       const line = cs.createPriceLine({
         price: holding.avg_entry_price,
-        color: isLong ? "#12A88F" : "#D99A38",
+        color: isLong ? "#12A88F" : "#E5A900",
         lineWidth: 1,
         lineStyle: 2,
         axisLabelVisible: true,
@@ -831,9 +812,9 @@ export function CandlestickChart() {
   const oldestTimeText = resampled.length > 0 ? formatIstClock(resampled[0].time) : "—";
 
   return (
-    <div className="flex flex-col w-full h-full min-h-[240px] sm:min-h-[320px] lg:min-h-0 bg-[var(--tv-bg)] select-none">
+    <div className="flex flex-col w-full h-full min-h-[260px] sm:min-h-[320px] lg:min-h-0 bg-transparent select-none">
       {/* Clean Dedicated Chart Header Bar */}
-      <div className="min-h-9 px-2.5 sm:px-3 lg:px-4 py-1.5 sm:py-1 border-b border-[var(--tv-border)]/70 bg-[var(--tv-bg)] flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 shrink-0">
+      <div className="min-h-9 px-2.5 sm:px-3 lg:px-4 py-1.5 sm:py-1 border-b border-[var(--tv-border)] bg-[var(--tv-chrome-secondary)] flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 shrink-0">
         <div className="flex items-center justify-between gap-2 text-xs min-w-0 w-full sm:w-auto">
           <div className="flex items-center gap-2 min-w-0">
             <CompanyIcon
@@ -847,7 +828,7 @@ export function CandlestickChart() {
               {stock?.company_name || selectedSymbol}
             </span>
             <span className="text-[var(--tv-border)] hidden lg:inline">·</span>
-            <span className="font-mono text-[11px] font-medium text-[var(--tv-muted)] hidden lg:inline">
+            <span className="font-mono text-[11px] font-medium text-[var(--tv-yellow-text)] hidden lg:inline">
               {tfLabel}
             </span>
             <span
@@ -869,10 +850,10 @@ export function CandlestickChart() {
                 key={tf.sec}
                 type="button"
                 onClick={() => setTimeframeSec(tf.sec)}
-                className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors ${
+                className={`px-1.5 py-0.5 rounded border text-[10px] font-mono transition-colors ${
                   timeframeSec === tf.sec
-                    ? "bg-[#5689E8]/15 text-[#5689E8] font-semibold"
-                    : "text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
+                    ? "bg-[var(--tv-yellow-tint)] border-[var(--tv-yellow-border)] text-[var(--tv-yellow-text)] font-semibold"
+                    : "border-transparent text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
                 }`}
               >
                 {tf.label}
@@ -917,7 +898,7 @@ export function CandlestickChart() {
       </div>
 
       {/* Horizontal Chart History Navigation Slider */}
-      <div className="h-8 sm:h-7 border-t border-[var(--tv-border)]/80 bg-[var(--tv-bg)] px-2.5 sm:px-3 lg:px-4 flex items-center gap-2 sm:gap-2.5 text-[10px] font-mono shrink-0">
+      <div className="h-8 sm:h-7 border-t border-[var(--tv-border)] bg-[var(--tv-chrome-secondary)] px-2.5 sm:px-3 lg:px-4 flex items-center gap-2 sm:gap-2.5 text-[10px] font-mono shrink-0">
         <span
           title="Oldest loaded candle timestamp"
           className="text-[var(--tv-muted)] tabular-nums shrink-0 hidden sm:inline-flex items-center gap-1"
@@ -960,10 +941,10 @@ export function CandlestickChart() {
             ref={sliderHandleRef}
             className={`absolute top-0.5 bottom-0.5 rounded-full border shadow-sm transition-colors flex items-center justify-between px-1.5 ${
               isDraggingSlider
-                ? "bg-[#5689E8]/35 border-[#5689E8]"
+                ? "bg-[#FFC400]/32 border-[#FFC400]"
                 : isFollowingLive
                 ? "bg-[#12A88F]/20 border-[#12A88F]/75 group-hover:bg-[#12A88F]/30"
-                : "bg-[#5689E8]/28 border-[#5689E8] group-hover:bg-[#5689E8]/40"
+                : "bg-[#FFC400]/22 border-[#FFC400]/85 group-hover:bg-[#FFC400]/35"
             }`}
             style={{ left: "0%", width: "100%" }}
           >
@@ -985,10 +966,10 @@ export function CandlestickChart() {
           type="button"
           onClick={jumpToLive}
           title={isFollowingLive ? "Following latest live candles" : "Snap back to the latest live candles"}
-          className={`px-2 py-0.5 rounded border text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors ${
+          className={`px-2 py-0.5 rounded border text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 transition-all duration-150 active:scale-[0.97] ${
             isFollowingLive
               ? "bg-[#12A88F]/12 text-[#12A88F] border-[#12A88F]/30"
-              : "bg-[#5689E8] hover:bg-[#4276D6] text-white border-[#5689E8]"
+              : "bg-[#FFC400] hover:bg-[#E5A900] text-[#090A0C] border-[#FFC400] font-bold"
           }`}
         >
           <Radio className="w-2.5 h-2.5" strokeWidth={2} />
@@ -998,7 +979,7 @@ export function CandlestickChart() {
       </div>
 
       {/* Bottom Range & Scale Bar */}
-      <div className="h-9 sm:h-8 border-t border-[var(--tv-border)] bg-[var(--tv-surface)] px-2.5 sm:px-3 lg:px-4 flex items-center justify-between gap-2 text-[11px] shrink-0 overflow-x-auto scroller">
+      <div className="h-9 sm:h-8 border-t border-[var(--tv-border)] bg-[var(--tv-chrome)] px-2.5 sm:px-3 lg:px-4 flex items-center justify-between gap-2 text-[11px] shrink-0 overflow-x-auto scroller">
         <div className="flex items-center gap-1 shrink-0">
           {[
             { label: "10m", cmd: "RANGE_10M" as const, title: "Last 10 minutes" },
@@ -1011,7 +992,7 @@ export function CandlestickChart() {
               type="button"
               title={btn.title}
               onClick={() => dispatchChartCommand(btn.cmd)}
-              className="px-2 py-1 sm:py-0.5 rounded-md font-medium text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] transition-colors"
+              className="px-2 py-1 sm:py-0.5 rounded-md font-medium text-[var(--tv-muted)] hover:text-[var(--tv-yellow-text)] hover:bg-[var(--tv-elevated)] active:scale-[0.96] transition-all duration-150"
             >
               {btn.label}
             </button>
@@ -1021,7 +1002,7 @@ export function CandlestickChart() {
             onClick={() => dispatchChartCommand("ZOOM_IN")}
             title="Zoom In"
             aria-label="Zoom in chart"
-            className="lg:hidden p-1 rounded-md text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] transition-colors"
+            className="lg:hidden p-1 rounded-md text-[var(--tv-muted)] hover:text-[var(--tv-yellow-text)] hover:bg-[var(--tv-elevated)] active:scale-95 transition-all"
           >
             <ZoomIn className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
@@ -1030,7 +1011,7 @@ export function CandlestickChart() {
             onClick={() => dispatchChartCommand("ZOOM_OUT")}
             title="Zoom Out"
             aria-label="Zoom out chart"
-            className="lg:hidden p-1 rounded-md text-[var(--tv-muted)] hover:text-[var(--tv-text)] hover:bg-[var(--tv-elevated)] transition-colors"
+            className="lg:hidden p-1 rounded-md text-[var(--tv-muted)] hover:text-[var(--tv-yellow-text)] hover:bg-[var(--tv-elevated)] active:scale-95 transition-all"
           >
             <ZoomOut className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
@@ -1046,10 +1027,10 @@ export function CandlestickChart() {
             type="button"
             onClick={() => setPriceScaleMode(priceScaleMode === "PERCENT" ? "NORMAL" : "PERCENT")}
             title="Toggle Percentage Price Scale"
-            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+            className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold transition-all duration-150 active:scale-95 ${
               priceScaleMode === "PERCENT"
-                ? "text-[#5689E8] bg-[#5689E8]/15"
-                : "text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
+                ? "text-[var(--tv-yellow-text)] bg-[var(--tv-yellow-tint)] border-[var(--tv-yellow-border)]"
+                : "border-transparent text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
             }`}
           >
             %
@@ -1058,10 +1039,10 @@ export function CandlestickChart() {
             type="button"
             onClick={() => setPriceScaleMode(priceScaleMode === "LOG" ? "NORMAL" : "LOG")}
             title="Toggle Logarithmic Price Scale"
-            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+            className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold transition-all duration-150 active:scale-95 ${
               priceScaleMode === "LOG"
-                ? "text-[#5689E8] bg-[#5689E8]/15"
-                : "text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
+                ? "text-[var(--tv-yellow-text)] bg-[var(--tv-yellow-tint)] border-[var(--tv-yellow-border)]"
+                : "border-transparent text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
             }`}
           >
             log
@@ -1074,10 +1055,10 @@ export function CandlestickChart() {
               chartRef.current?.priceScale("right").applyOptions({ autoScale: next });
             }}
             title="Toggle Auto Price Scaling"
-            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+            className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold transition-all duration-150 active:scale-95 ${
               autoScale
-                ? "text-[#5689E8] bg-[#5689E8]/15"
-                : "text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
+                ? "text-[var(--tv-yellow-text)] bg-[var(--tv-yellow-tint)] border-[var(--tv-yellow-border)]"
+                : "border-transparent text-[var(--tv-muted)] hover:text-[var(--tv-text)]"
             }`}
           >
             auto
