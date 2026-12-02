@@ -1225,6 +1225,56 @@ async def test_returning_participant_logout_relogin_and_admin_delete():
         assert fresh_req.status_code == 200
 
 
+@pytest.mark.asyncio
+async def test_anti_script_abuse_and_socket_flood_gates(monkeypatch):
+    """Verify per-reg request-code throttling, per-user DB read limits, and unauth WS queue caps."""
+    import app.main as main_mod
+    from starlette.testclient import TestClient
+
+    transport = ASGITransport(app=app)
+    admin_headers = {"X-Admin-Secret": ADMIN_TEST_KEY}
+
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        # 1. Repeated /auth/request-code calls on same registration_no hit 429 cleanly
+        statuses = []
+        for _ in range(6):
+            r = await ac.post("/api/v1/auth/request-code", json={
+                "email": "flood.check25@vitbhopal.ac.in",
+                "registration_no": "25BCE88801",
+            })
+            statuses.append(r.status_code)
+        assert 429 in statuses, f"Expected 429 on request-code flood: {statuses}"
+
+        # 2. Per-user DB read throttling blocks rapid /portfolio/me & /bootstrap spam
+        imp = await ac.post("/api/v1/admin/users/import-real", headers=admin_headers, json={
+            "participants": [{"email": "spam.read@vitbhopal.ac.in", "registration_no": "25BCE88802"}],
+        })
+        code = imp.json()["issued_codes"][0]["login_code"]
+        lg = await ac.post("/api/v1/auth/login", json={
+            "email": "spam.read@vitbhopal.ac.in",
+            "registration_no": "25BCE88802",
+            "login_code": code,
+        })
+        tok = lg.json()["access_token"]
+        hdr = {"Authorization": f"Bearer {tok}"}
+
+        read_codes = [
+            (await ac.get("/api/v1/portfolio/me", headers=hdr)).status_code
+            for _ in range(20)
+        ]
+        assert 429 in read_codes, f"Expected 429 on rapid DB read burst: {read_codes}"
+
+    # 3. Unauthenticated WS handshake queue cap blocks socket-exhaustion scripts
+    monkeypatch.setattr(main_mod, "MAX_UNAUTH_MARKET_SOCKETS", 1)
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/market") as ws1:
+            assert ws1.receive_json()["event"] == "SNAPSHOT"
+            with pytest.raises(Exception):
+                with client.websocket_connect("/ws/market"):
+                    pass
+
+
+
 
 
 

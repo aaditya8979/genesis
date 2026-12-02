@@ -33,7 +33,9 @@ from app.auth import (
     get_current_user,
     get_ws_client_key,
     hash_login_code,
+    request_code_create_limiter,
     request_code_ip_limiter,
+    request_code_reg_limiter,
     semi_admin_code_limiter,
     student_code_limiter,
     student_ip_limiter,
@@ -67,6 +69,7 @@ from app.trading import (
     compute_user_portfolio,
     d2,
     execute_trade,
+    portfolio_read_limiter,
     run_short_squeeze_supervisor,
 )
 from app.ws_manager import dumps_json, ws_manager
@@ -938,6 +941,9 @@ async def get_test_access_info():
     }
 
 
+MAX_SELF_REGISTERED_REAL_USERS = 1600
+
+
 @app.post("/api/v1/auth/request-code")
 async def request_verification_code(
     body: RequestVerificationCodeRequest,
@@ -949,7 +955,10 @@ async def request_verification_code(
     reg_no = body.registration_no
     client_ip = get_client_key(request)
     ip_key = f"req_code:{client_ip}"
+    reg_key = f"req_code_reg:{reg_no}"
+    create_key = f"req_code_create:{client_ip}"
     request_code_ip_limiter.check_or_raise(ip_key)
+    request_code_reg_limiter.check_or_raise(reg_key)
 
     dummy_demo_reg = (settings.DUMMY_DEMO_REG_NO or "").strip().upper()
     if (
@@ -994,7 +1003,21 @@ async def request_verification_code(
         if body.full_name and body.full_name.strip() and not user.full_name:
             user.full_name = body.full_name.strip()
         user.verification_requested_at = now
+        request_code_reg_limiter.record_failure(reg_key)
     else:
+        request_code_create_limiter.check_or_raise(create_key)
+        real_total = (
+            await db.execute(
+                select(func.count(User.id)).where(User.cohort == "REAL", User.role == "PARTICIPANT")
+            )
+        ).scalar() or 0
+        if real_total >= MAX_SELF_REGISTERED_REAL_USERS:
+            raise HTTPException(
+                status_code=403,
+                detail="Self-registration capacity reached. Please check in directly at the Volunteer Desk.",
+            )
+        request_code_create_limiter.record_failure(create_key)
+        request_code_reg_limiter.record_failure(reg_key)
         user = User(
             email=email,
             registration_no=reg_no,
@@ -1330,6 +1353,7 @@ async def admin_login(body: AdminLoginRequest, request: Request):
 # ---------------------------------------------------------------------------
 @app.get("/api/v1/bootstrap")
 async def bootstrap_terminal(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    portfolio_read_limiter.check_or_raise(user.id)
     portfolio = await compute_user_portfolio(db, user.id)
     tx_res = await db.execute(
         select(Transaction)
@@ -1423,6 +1447,7 @@ async def place_order(
 
 @app.get("/api/v1/portfolio/me")
 async def my_portfolio(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    portfolio_read_limiter.check_or_raise(user.id)
     portfolio = await compute_user_portfolio(db, user.id)
     portfolio["is_frozen"] = user.is_frozen
     portfolio["is_semi_admin"] = bool(getattr(user, "is_semi_admin", False))
@@ -2355,6 +2380,8 @@ async def system_restore_from_supabase(
 
 
 MAX_MARKET_SOCKETS = 2500
+MAX_UNAUTH_MARKET_SOCKETS = 150
+UNAUTH_MARKET_WS_TIMEOUT_SEC = 12.0
 
 
 def _is_allowed_ws_origin(websocket: WebSocket) -> bool:
@@ -2386,13 +2413,21 @@ async def market_websocket(websocket: WebSocket):
     if ws_manager.active_count >= MAX_MARKET_SOCKETS:
         await websocket.close(code=1013, reason="Exchange WebSocket capacity reached")
         return
+    unauth_count = sum(1 for uid in ws_manager.market_sockets.values() if uid is None)
+    if unauth_count >= MAX_UNAUTH_MARKET_SOCKETS:
+        await websocket.close(code=1013, reason="Authentication handshake queue busy; retry shortly")
+        return
 
     await ws_manager.connect_market(websocket, user_id=None)
     try:
         await websocket.send_text(market_engine.get_snapshot_json())
 
         while True:
-            raw = await websocket.receive_text()
+            is_unauth = ws_manager.market_sockets.get(websocket) is None
+            raw = await asyncio.wait_for(
+                websocket.receive_text(),
+                timeout=UNAUTH_MARKET_WS_TIMEOUT_SEC if is_unauth else 120.0,
+            )
             try:
                 msg = json.loads(raw)
                 mtype = msg.get("type")
@@ -2428,12 +2463,22 @@ async def market_websocket(websocket: WebSocket):
                         await websocket.close(code=4401, reason="Token expired")
                         break
                     await websocket.send_text(dumps_json({"type": "pong", "ts": int(time.time() * 1000)}))
-                elif mtype == "resync":
+                elif mtype == "resync" and ws_manager.market_sockets.get(websocket) is not None:
                     await websocket.send_text(market_engine.get_snapshot_json())
             except WebSocketDisconnect:
                 raise
             except Exception:
                 pass
+    except asyncio.TimeoutError:
+        try:
+            if ws_manager.market_sockets.get(websocket) is None:
+                await websocket.send_text(dumps_json({"event": "AUTH_EXPIRED", "detail": "WebSocket authentication timeout"}))
+                await websocket.close(code=4401, reason="Authentication timeout")
+            else:
+                await websocket.close(code=1001, reason="Idle timeout")
+        except Exception:
+            pass
+        ws_manager.disconnect_market(websocket)
     except WebSocketDisconnect:
         ws_manager.disconnect_market(websocket)
     except Exception:

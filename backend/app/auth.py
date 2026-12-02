@@ -130,6 +130,8 @@ class FailedAttemptLimiter:
 admin_auth_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=5, global_max_failures=None)
 semi_admin_code_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=10)
 request_code_ip_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=200)
+request_code_create_limiter = FailedAttemptLimiter(window_sec=60.0, max_failures=120, global_max_failures=None)
+request_code_reg_limiter = FailedAttemptLimiter(window_sec=60.0, max_failures=4, global_max_failures=None)
 student_code_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=15)
 student_ip_reg_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=5)
 student_ip_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=25)

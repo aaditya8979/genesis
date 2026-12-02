@@ -62,6 +62,10 @@ order_rate_limiter = UserRateLimiter(
     window_sec=settings.ORDER_RATE_LIMIT_WINDOW_SEC,
     max_requests=settings.ORDER_RATE_LIMIT_MAX_ORDERS,
 )
+portfolio_read_limiter = UserRateLimiter(
+    window_sec=5.0,
+    max_requests=15,
+)
 
 
 async def compute_user_portfolio(db: AsyncSession, user_id: str) -> dict:
