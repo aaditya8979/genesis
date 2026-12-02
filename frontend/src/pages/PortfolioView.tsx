@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowUpRight, Briefcase, History, Info, Layers, ShieldCheck, TrendingUp, Wallet } from "lucide-react";
 import { toast } from "sonner";
-import { apiFetch } from "../lib/gateway";
+import { apiFetch, formatSignedInr } from "../lib/gateway";
 import { HoldingItem } from "../lib/types";
 import { useMarketStore } from "../store/useMarketStore";
 import { CompanyIcon } from "../components/CompanyIcon";
@@ -30,6 +30,8 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
   const transactions = useMarketStore((s) => s.transactions);
   const stocks = useMarketStore((s) => s.stocks);
   const applyPortfolioUpdate = useMarketStore((s) => s.applyPortfolioUpdate);
+  const resetSession = useMarketStore((s) => s.resetSession);
+  const pendingExitsRef = useRef<Record<string, string>>({});
 
   const holdings = portfolio?.holdings ?? [];
   const cash = portfolio?.cash_balance ?? 0;
@@ -45,10 +47,15 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
     const key = `${h.symbol}-${h.position_type}`;
     setExitingKey(key);
     const exitAction = h.position_type === "LONG" ? "SELL" : "COVER";
-    const clientOrderId = crypto.randomUUID ? crypto.randomUUID() : `pf-exit-${Date.now()}-${Math.random()}`;
+    const sig = `${key}:${h.quantity}`;
+    if (!pendingExitsRef.current[sig]) {
+      pendingExitsRef.current[sig] = crypto.randomUUID ? crypto.randomUUID() : `pf-exit-${Date.now()}-${Math.random()}`;
+    }
+    const clientOrderId = pendingExitsRef.current[sig];
     try {
       const res = await apiFetch<any>("/api/v1/trade/order", {
         method: "POST",
+        timeoutMs: 15000,
         body: JSON.stringify({
           symbol: h.symbol,
           action: exitAction,
@@ -56,6 +63,7 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
           client_order_id: clientOrderId,
         }),
       });
+      delete pendingExitsRef.current[sig];
       if (res.portfolio) {
         applyPortfolioUpdate(res.portfolio, {
           id: res.transaction_id,
@@ -70,6 +78,14 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
       }
       toast.success(`Closed ${h.quantity} ${h.symbol} (${h.position_type}) @ ₹${res.execution_price.toFixed(2)}`);
     } catch (err: any) {
+      if (err?.status === 401) {
+        resetSession(true);
+        toast.error("Session expired — please sign in again.");
+        return;
+      }
+      if (typeof err?.status === "number" && err.status >= 400 && err.status < 500) {
+        delete pendingExitsRef.current[sig];
+      }
       toast.error(err?.message || "Failed to close position");
     } finally {
       setExitingKey(null);
@@ -118,7 +134,7 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
                 totalPnl >= 0 ? "text-[#12A88F]" : "text-[#DC4C5A]"
               }`}
             >
-              {totalPnl >= 0 ? "+" : ""}₹{formatInr(totalPnl)} ({totalPnl >= 0 ? "+" : ""}
+              {formatSignedInr(totalPnl, true)} ({totalPnl >= 0 ? "+" : ""}
               {totalPnlPct.toFixed(2)}%)
             </div>
           </div>
@@ -268,7 +284,7 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
                         <div className="col-span-2 flex items-center justify-between pt-1 border-t border-[var(--tv-border)]/60">
                           <span className="text-[10px] text-[var(--tv-muted)]">Unrealized P&amp;L</span>
                           <span className={`font-semibold ${isProfit ? "text-[#12A88F]" : "text-[#DC4C5A]"}`}>
-                            {isProfit ? "+" : ""}₹{formatInr(h.unrealized_pnl)} ({isProfit ? "+" : ""}
+                            {formatSignedInr(h.unrealized_pnl, true)} ({isProfit ? "+" : ""}
                             {h.pnl_pct.toFixed(2)}%)
                           </span>
                         </div>
@@ -348,7 +364,7 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
                             isProfit ? "text-[#12A88F]" : "text-[#DC4C5A]"
                           }`}
                         >
-                          {isProfit ? "+" : ""}₹{formatInr(h.unrealized_pnl)} ({isProfit ? "+" : ""}
+                          {formatSignedInr(h.unrealized_pnl, true)} ({isProfit ? "+" : ""}
                           {h.pnl_pct.toFixed(2)}%)
                         </td>
                         <td className="py-3 px-5 text-right space-x-2 whitespace-nowrap">
@@ -442,7 +458,7 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
                             t.realized_pnl > 0 ? "text-[#12A88F]" : "text-[#DC4C5A]"
                           }`}
                         >
-                          Realized: {t.realized_pnl > 0 ? "+" : ""}₹{formatInr(t.realized_pnl)}
+                          Realized: {formatSignedInr(t.realized_pnl, true)}
                         </div>
                       )}
                     </div>
@@ -521,9 +537,7 @@ export function PortfolioView({ onOpenTickerInFloor }: Props) {
                               : "text-[var(--tv-muted)]"
                           }`}
                         >
-                          {t.realized_pnl !== 0
-                            ? `${t.realized_pnl > 0 ? "+" : ""}₹${formatInr(t.realized_pnl)}`
-                            : "—"}
+                          {t.realized_pnl !== 0 ? formatSignedInr(t.realized_pnl, true) : "—"}
                         </td>
                       </tr>
                     );

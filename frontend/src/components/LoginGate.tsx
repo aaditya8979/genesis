@@ -152,7 +152,7 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
               />
             </svg>
 
-            <GaiBrandLogo size="hero" surgeSync />
+            <GaiBrandLogo size="hero" />
           </div>
 
           <h1 className="text-3xl sm:text-5xl lg:text-[50px] font-black italic tracking-tight leading-none">
@@ -172,7 +172,7 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
         {/* Right Side Expanded Credential Panel (475px desktop) */}
         <section
           aria-label="Trading account sign in"
-          className="w-full max-w-[475px] mx-auto lg:mx-0 relative rounded-2xl bg-[#15181E]/90 backdrop-blur-md border border-[#FFC400]/45 p-5 sm:p-7 lg:p-8 shadow-[0_0_46px_rgba(255,196,0,0.14),0_20px_50px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,227,110,0.22)] overflow-hidden"
+          className="w-full max-w-[475px] mx-auto lg:mx-0 relative rounded-2xl bg-[#15181E]/[0.96] border border-[#FFC400]/45 p-5 sm:p-7 lg:p-8 shadow-[0_0_40px_rgba(255,196,0,0.12),0_20px_50px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,227,110,0.2)] overflow-hidden"
         >
           {/* Decorative corner golden trim highlights */}
           <span
@@ -339,6 +339,9 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
                   {showCode ? <Eye className="w-4 h-4" strokeWidth={1.75} /> : <EyeOff className="w-4 h-4" strokeWidth={1.75} />}
                 </button>
               </div>
+              <p className="mt-1.5 text-[11px] text-[#A1A6B0] leading-snug">
+                Returning after signing out? Re-enter your check-in code or request a fresh one anytime.
+              </p>
             </div>
 
             {errorMsg && (

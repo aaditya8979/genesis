@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -21,7 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
-import { apiFetch } from "../lib/gateway";
+import { apiFetch, formatSignedInr } from "../lib/gateway";
 import { PreferredOrderSide, useMarketStore } from "../store/useMarketStore";
 import { CompanyIcon } from "./CompanyIcon";
 
@@ -67,6 +67,34 @@ const ACTION_META: Record<
   },
 };
 
+const PRICE_FLOOR = 10.0;
+const HALF_SPREAD_PCT = 0.0025;
+
+function round2(val: number): number {
+  return Math.round((val + Number.EPSILON) * 100) / 100;
+}
+
+function estimateExecutionPrice(
+  midPrice: number,
+  qty: number,
+  side: PreferredOrderSide,
+  liquidityDepth = 5000
+): number {
+  if (!Number.isFinite(midPrice) || midPrice <= 0) return 0;
+  const mid = round2(midPrice);
+  const depth = Math.max(1, liquidityDepth) * 3.5;
+  const impactPct = Math.min(0.25, Math.max(0, qty) / depth);
+  let execPrice: number;
+  if (side === "BUY" || side === "COVER") {
+    const raw = round2(mid * (1 + impactPct) * (1 + HALF_SPREAD_PCT));
+    execPrice = Math.max(raw, round2(mid + 0.01));
+  } else {
+    const raw = round2(mid * (1 - impactPct) * (1 - HALF_SPREAD_PCT));
+    execPrice = mid > PRICE_FLOOR ? Math.min(raw, round2(mid - 0.01)) : PRICE_FLOOR;
+  }
+  return Math.max(PRICE_FLOOR, execPrice);
+}
+
 export function ExecutionDock() {
   const preferredOrderTab = useMarketStore((s) => s.preferredOrderTab);
   const [tab, setTab] = useState<PreferredOrderSide>(preferredOrderTab);
@@ -82,6 +110,8 @@ export function ExecutionDock() {
   const isFrozen = useMarketStore((s) => s.user?.is_frozen ?? false);
   const activeScenarioName = useMarketStore((s) => s.activeScenarioName);
   const applyPortfolioUpdate = useMarketStore((s) => s.applyPortfolioUpdate);
+  const resetSession = useMarketStore((s) => s.resetSession);
+  const pendingOrderRef = useRef<{ signature: string; clientOrderId: string } | null>(null);
 
   useEffect(() => {
     setTab(preferredOrderTab);
@@ -90,6 +120,7 @@ export function ExecutionDock() {
 
   useEffect(() => {
     setFeedback(null);
+    pendingOrderRef.current = null;
   }, [selectedSymbol, tab]);
 
   const existingLong = portfolio?.holdings.find(
@@ -108,10 +139,16 @@ export function ExecutionDock() {
   const validQty = Number.isFinite(parsedQty) && parsedQty >= 1 && parsedQty <= 40;
   const qty = Number.isFinite(parsedQty) && parsedQty > 0 ? Math.min(40, parsedQty) : 0;
 
-  const orderValue = Number((qty * price).toFixed(2));
+  const liquidityDepth = stock?.liquidity_depth ?? 5000;
+  const estFillPrice = useMemo(
+    () => estimateExecutionPrice(price, Math.max(1, qty), tab, liquidityDepth),
+    [price, qty, tab, liquidityDepth]
+  );
+
+  const orderValue = Number((qty * estFillPrice).toFixed(2));
   const cash = portfolio?.cash_balance ?? 0;
   const netWorth = Math.max(portfolio?.net_worth ?? 25000, 25000);
-  const maxSingleCap = netWorth * 0.35;
+  const maxSingleCap = Number((netWorth * 0.35).toFixed(2));
 
   const maxAllowedQty = useMemo(() => {
     if (!price || price <= 0) return 0;
@@ -119,11 +156,20 @@ export function ExecutionDock() {
     if (tab === "COVER") return existingShort?.quantity ?? 0;
 
     const currentPosQty = tab === "BUY" ? existingLong?.quantity ?? 0 : existingShort?.quantity ?? 0;
-    const byCash = Math.floor(cash / price);
-    const byCap = Math.floor(maxSingleCap / price) - currentPosQty;
-    const byShareCap = 40 - currentPosQty;
-    return Math.max(0, Math.min(byCash, byCap, byShareCap));
-  }, [tab, price, cash, maxSingleCap, existingLong, existingShort]);
+    const room = Math.max(0, 40 - currentPosQty);
+    let best = 0;
+    for (let q = 1; q <= room; q++) {
+      const fill = estimateExecutionPrice(price, q, tab, liquidityDepth);
+      const qOrderVal = Number((q * fill).toFixed(2));
+      const postStockVal = Number(((currentPosQty + q) * fill).toFixed(2));
+      if (qOrderVal <= cash && postStockVal <= maxSingleCap) {
+        best = q;
+      } else {
+        break;
+      }
+    }
+    return best;
+  }, [tab, price, liquidityDepth, cash, maxSingleCap, existingLong, existingShort]);
 
   const validationError = useMemo(() => {
     if (!stock || price <= 0) return "Waiting for live market quote.";
@@ -166,10 +212,21 @@ export function ExecutionDock() {
     if (!stock || !validQty || validationError || !isMarketOpen || isFrozen) return;
     setSubmitting(true);
     setFeedback(null);
-    const clientOrderId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+
+    // Reuse client_order_id across retries after ambiguous timeout/5xx so an order never fills twice
+    const signature = `${selectedSymbol}:${tab}:${qty}`;
+    if (!pendingOrderRef.current || pendingOrderRef.current.signature !== signature) {
+      pendingOrderRef.current = {
+        signature,
+        clientOrderId: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
+      };
+    }
+    const clientOrderId = pendingOrderRef.current.clientOrderId;
+
     try {
       const res = await apiFetch<any>("/api/v1/trade/order", {
         method: "POST",
+        timeoutMs: 15000,
         body: JSON.stringify({
           symbol: selectedSymbol,
           action: tab,
@@ -177,6 +234,7 @@ export function ExecutionDock() {
           client_order_id: clientOrderId,
         }),
       });
+      pendingOrderRef.current = null;
       if (res.portfolio) {
         applyPortfolioUpdate(res.portfolio, {
           id: res.transaction_id,
@@ -193,7 +251,17 @@ export function ExecutionDock() {
       setFeedback({ kind: "ok", text: msg });
       toast.success(msg, { duration: 3000 });
     } catch (err: any) {
-      const errMsg = err?.message || "Order rejected";
+      if (err?.status === 401) {
+        pendingOrderRef.current = null;
+        resetSession(true);
+        toast.error("Session expired — please sign in again.");
+        return;
+      }
+      // Clear idempotency key on definitive 4xx rejections; preserve on timeout/5xx/network error
+      if (typeof err?.status === "number" && err.status >= 400 && err.status < 500) {
+        pendingOrderRef.current = null;
+      }
+      const errMsg = err?.message || "Order failed or timed out — tap again to safely verify/retry.";
       setFeedback({ kind: "err", text: errMsg });
       toast.error(errMsg);
     } finally {
@@ -206,10 +274,10 @@ export function ExecutionDock() {
   const actionMeta = ACTION_META[tab];
 
   const estClosePnl =
-    tab === "SELL" && existingLong && qty > 0
-      ? (price - existingLong.avg_entry_price) * qty
-      : tab === "COVER" && existingShort && qty > 0
-      ? (existingShort.avg_entry_price - price) * qty
+    tab === "SELL" && existingLong && qty > 0 && estFillPrice > 0
+      ? (estFillPrice - existingLong.avg_entry_price) * qty
+      : tab === "COVER" && existingShort && qty > 0 && estFillPrice > 0
+      ? (existingShort.avg_entry_price - estFillPrice) * qty
       : null;
 
   return (
@@ -339,15 +407,14 @@ export function ExecutionDock() {
         </button>
       </div>
 
-      {/* Internally Scrollable Inspector Body (prevents clipping on short viewports) */}
+      {/* Internally Scrollable Inspector Body (keeps both panels mounted to preserve scroll/focus) */}
       <div className="flex-1 min-h-0 overflow-y-auto scroller">
-        {panelTab === "TRADE" ? (
-        /* Panel 1: Order Ticket */
+        {/* Panel 1: Order Ticket */}
         <div
-          key="panel-trade"
           role="tabpanel"
           aria-labelledby="tab-trade"
-          className="gai-panel-enter p-2.5 sm:p-3 space-y-1.5 sm:space-y-2"
+          hidden={panelTab !== "TRADE"}
+          className="p-2.5 sm:p-3 space-y-1.5 sm:space-y-2"
         >
           {/* 4 Distinct Trading Action States */}
           <div className="space-y-1">
@@ -442,10 +509,23 @@ export function ExecutionDock() {
           <div className="bg-[var(--tv-bg-secondary)] border border-[var(--tv-border)] rounded-lg px-2.5 py-1.5 space-y-1 text-[11px]">
             <div className="flex justify-between">
               <span
+                title="Estimated fill price including 0.25% bid/ask spread and order size price impact."
+                className="text-[var(--tv-muted)] inline-flex items-center gap-1 cursor-help"
+              >
+                <span>Est. Fill Price</span>
+                <Info className="w-3 h-3 opacity-80" strokeWidth={1.75} />
+              </span>
+              <span className="font-mono font-semibold text-[var(--tv-text)] tabular-nums">
+                ₹{estFillPrice.toFixed(2)}
+              </span>
+            </div>
+
+            <div className="flex justify-between">
+              <span
                 title={
                   tab === "SHORT"
-                    ? "100% of short trade value is held as collateral until you COVER."
-                    : "Total rupee value of this order at the current spot price."
+                    ? "100% of estimated short fill value is held as collateral until you COVER."
+                    : "Estimated rupee value including 0.25% spread and price impact."
                 }
                 className={`text-[var(--tv-muted)] inline-flex items-center gap-1 ${
                   tab === "SHORT" ? "cursor-help" : ""
@@ -474,11 +554,7 @@ export function ExecutionDock() {
                       cash - orderValue >= 0 ? "text-[var(--tv-muted)]" : "text-[#DC4C5A]"
                     }`}
                   >
-                    ₹
-                    {(cash - orderValue).toLocaleString("en-IN", {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
+                    {formatSignedInr(cash - orderValue, false)}
                   </span>
                 </div>
               </>
@@ -500,7 +576,7 @@ export function ExecutionDock() {
                 </div>
                 <div className="flex justify-between">
                   <span
-                    title="Projected profit or loss on this exit based on your average entry price vs. current spot price."
+                    title="Projected profit or loss on this exit based on your average entry price vs. estimated fill price."
                     className="text-[var(--tv-muted)] inline-flex items-center gap-1 cursor-help"
                   >
                     <span>Est. Realized P&amp;L</span>
@@ -515,12 +591,7 @@ export function ExecutionDock() {
                         : "text-[#DC4C5A]"
                     }`}
                   >
-                    {estClosePnl === null
-                      ? "—"
-                      : `${estClosePnl >= 0 ? "+" : ""}₹${estClosePnl.toLocaleString("en-IN", {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}`}
+                    {estClosePnl === null ? "—" : formatSignedInr(estClosePnl, true)}
                   </span>
                 </div>
               </>
@@ -590,13 +661,13 @@ export function ExecutionDock() {
             </p>
           )}
         </div>
-        ) : (
-        /* Panel 2: Key Stats */
+
+        {/* Panel 2: Key Stats */}
         <div
-          key="panel-stats"
           role="tabpanel"
           aria-labelledby="tab-stats"
-          className="gai-panel-enter p-3 space-y-2 text-[11px]"
+          hidden={panelTab !== "STATS"}
+          className="p-3 space-y-2 text-[11px]"
         >
           <div className="p-2.5 rounded-lg bg-[var(--tv-bg-secondary)] border border-[var(--tv-border)] flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -711,7 +782,6 @@ export function ExecutionDock() {
             </div>
           </div>
         </div>
-        )}
       </div>
     </section>
   );

@@ -4,8 +4,6 @@ import { useResolvedTheme } from "../lib/theme";
 interface GaiBrandLogoProps {
   /** Desktop: 42-46px height; Mobile: 32-36px height; Hero: login showcase */
   size?: "sm" | "header" | "loader" | "hero";
-  /** Brief subtle surge during primary background lightning strike on login page */
-  surgeSync?: boolean;
 }
 
 /**
@@ -17,7 +15,6 @@ interface GaiBrandLogoProps {
  */
 export const GaiBrandLogo = memo(function GaiBrandLogo({
   size = "header",
-  surgeSync = false,
 }: GaiBrandLogoProps) {
   const theme = useResolvedTheme();
   const isDark = theme === "dark" || size === "hero";
@@ -37,7 +34,7 @@ export const GaiBrandLogo = memo(function GaiBrandLogo({
 
   return (
     <span
-      className={`gai-logo-wrap ${surgeSync ? "gai-logo-surge" : ""} relative inline-flex items-center justify-center select-none shrink-0`}
+      className="gai-logo-wrap relative inline-flex items-center justify-center select-none shrink-0"
       aria-label="G-Ai official logo"
     >
       {/* Golden radial energy halo pulsing with 2-beat heartbeat cadence */}

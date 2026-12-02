@@ -127,12 +127,30 @@ body,
   min-block-size: 100dvh;
   background-color: var(--tv-bg);
   color: var(--tv-text);
-  font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Trebuchet MS", sans-serif;
+  font-family: "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size-adjust: from-font;
+  line-height: 1.45;
+  font-feature-settings: "kern" 1, "liga" 1;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 .font-mono {
-  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size-adjust: from-font;
+}
+
+@media (forced-colors: active) {
+  :root {
+    --tv-bg: Canvas;
+    --tv-surface: Canvas;
+    --tv-elevated: Canvas;
+    --tv-yellow: Highlight;
+    --tv-yellow-text: Highlight;
+    --tv-border: ButtonBorder;
+    --tv-text: CanvasText;
+    --tv-muted: GrayText;
+  }
 }
 
 .tabular-nums {
@@ -247,25 +265,6 @@ input:user-invalid ~ .field-error {
   }
 }
 
-@keyframes gaiHeartbeatCore {
-  0%,
-  100% {
-    filter: drop-shadow(0 0 6px rgba(255, 196, 0, 0.32)) drop-shadow(0 0 14px rgba(255, 160, 0, 0.14));
-  }
-  11% {
-    filter: drop-shadow(0 0 10px rgba(255, 210, 48, 0.56)) drop-shadow(0 0 22px rgba(255, 175, 0, 0.28));
-  }
-  21% {
-    filter: drop-shadow(0 0 7px rgba(255, 196, 0, 0.34)) drop-shadow(0 0 15px rgba(255, 160, 0, 0.16));
-  }
-  33% {
-    filter: drop-shadow(0 0 14px rgba(255, 227, 110, 0.78)) drop-shadow(0 0 28px rgba(255, 180, 0, 0.44));
-  }
-  52% {
-    filter: drop-shadow(0 0 6px rgba(255, 196, 0, 0.32)) drop-shadow(0 0 14px rgba(255, 160, 0, 0.14));
-  }
-}
-
 @keyframes gaiLogoSweep {
   0%,
   56% {
@@ -309,31 +308,31 @@ input:user-invalid ~ .field-error {
   animation: gaiShimmer 1.4s ease-in-out infinite;
 }
 
-/* Stationary G-Ai logo double-pulse heartbeat energy core */
+/* Stationary G-Ai logo double-pulse heartbeat energy core (opacity & transform only) */
 .gai-logo-halo {
   background: radial-gradient(
     ellipse at 44% 52%,
-    rgba(255, 227, 110, 0.52) 0%,
-    rgba(255, 184, 0, 0.32) 38%,
+    rgba(255, 227, 110, 0.55) 0%,
+    rgba(255, 184, 0, 0.34) 38%,
     rgba(229, 138, 0, 0.10) 64%,
     transparent 82%
   );
   filter: blur(9px);
+  will-change: transform, opacity;
   animation: gaiHeartbeatHalo 2.75s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
-  transition: opacity 200ms ease, filter 200ms ease;
 }
 
 .gai-logo-svg {
-  animation: gaiHeartbeatCore 2.75s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
-  transition: filter 200ms ease;
+  filter: drop-shadow(0 0 8px rgba(255, 196, 0, 0.38)) drop-shadow(0 0 18px rgba(255, 160, 0, 0.16));
+  transition: transform 200ms ease;
 }
 
 .gai-logo-wrap:hover .gai-logo-halo {
-  filter: blur(11px) brightness(1.25);
+  opacity: 0.92;
 }
 
 .gai-logo-wrap:hover .gai-logo-svg {
-  filter: drop-shadow(0 0 16px rgba(255, 227, 110, 0.85)) drop-shadow(0 0 32px rgba(255, 178, 0, 0.5));
+  transform: scale(1.02);
 }
 
 .gai-logo-sweep {
@@ -497,15 +496,6 @@ button:hover > .gai-icon-plate,
   }
 }
 
-@keyframes gaiChartTravel {
-  0% {
-    stroke-dashoffset: 620;
-  }
-  100% {
-    stroke-dashoffset: 0;
-  }
-}
-
 @keyframes gaiEmberDrift {
   0%,
   100% {
@@ -518,47 +508,29 @@ button:hover > .gai-icon-plate,
   }
 }
 
-@keyframes gaiLogoStrikeBoost {
-  0%,
-  11% {
-    filter: drop-shadow(0 0 8px rgba(255, 196, 0, 0.35));
-  }
-  14.5% {
-    filter: drop-shadow(0 0 22px rgba(255, 227, 110, 0.92)) drop-shadow(0 0 42px rgba(255, 180, 0, 0.55));
-  }
-  24%,
-  100% {
-    filter: drop-shadow(0 0 8px rgba(255, 196, 0, 0.35));
-  }
-}
-
 .gai-lightning-primary {
+  will-change: opacity;
   animation: gaiLightningPrimary 7.4s linear infinite;
 }
 
 .gai-lightning-left {
+  will-change: opacity;
   animation: gaiLightningSecondary 11.2s linear infinite;
 }
 
 .gai-lightning-right {
+  will-change: opacity;
   animation: gaiLightningRight 13.6s linear infinite;
 }
 
 .gai-cloud-flash {
+  will-change: opacity;
   animation: gaiCloudFlashPrimary 7.4s ease-out infinite;
 }
 
-.gai-chart-travel {
-  stroke-dasharray: 120 500;
-  animation: gaiChartTravel 5.4s linear infinite;
-}
-
 .gai-ember-float {
+  will-change: transform, opacity;
   animation: gaiEmberDrift 4.8s ease-in-out infinite;
-}
-
-.gai-logo-surge .gai-logo-svg {
-  animation: gaiHeartbeatCore 2.75s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite, gaiLogoStrikeBoost 7.4s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -567,16 +539,13 @@ button:hover > .gai-icon-plate,
   }
   .gai-panel-enter,
   .gai-logo-halo,
-  .gai-logo-svg,
   .gai-logo-sweep,
   .gai-skeleton-bar,
   .gai-lightning-primary,
   .gai-lightning-left,
   .gai-lightning-right,
   .gai-cloud-flash,
-  .gai-chart-travel,
-  .gai-ember-float,
-  .gai-logo-surge .gai-logo-svg {
+  .gai-ember-float {
     animation: none;
   }
   .gai-spinner {

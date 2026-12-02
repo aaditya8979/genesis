@@ -133,13 +133,6 @@ export const GaiLoginStormBackdrop = memo(function GaiLoginStormBackdrop() {
             <stop offset="55%" stopColor="#FFC400" stopOpacity="0.65" />
             <stop offset="100%" stopColor="#FFE36E" stopOpacity="0.88" />
           </linearGradient>
-          <filter id="loginBoltGlow" x="-30%" y="-20%" width="160%" height="150%">
-            <feGaussianBlur stdDeviation="4.5" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
         </defs>
 
         {/* Reflective perspective dark-and-gold grid floor */}
@@ -205,25 +198,24 @@ export const GaiLoginStormBackdrop = memo(function GaiLoginStormBackdrop() {
           })}
         </g>
 
-        {/* Rising financial line with animated golden traveling light pulse */}
+        {/* Rising financial chart silhouette */}
         <g opacity="0.88">
           <path
             d="M 42 668 L 118 650 L 182 674 L 264 624 L 340 638 L 418 594 L 492 612 L 578 548 L 656 566 L 742 496 L 834 522 L 912 456"
             fill="none"
-            stroke="url(#loginLineGold)"
-            strokeWidth="2"
+            stroke="#FFC400"
+            strokeWidth="5"
             strokeLinecap="round"
             strokeLinejoin="round"
+            opacity="0.14"
           />
           <path
             d="M 42 668 L 118 650 L 182 674 L 264 624 L 340 638 L 418 594 L 492 612 L 578 548 L 656 566 L 742 496 L 834 522 L 912 456"
             fill="none"
-            stroke="#FFE36E"
-            strokeWidth="3"
+            stroke="url(#loginLineGold)"
+            strokeWidth="2.2"
             strokeLinecap="round"
             strokeLinejoin="round"
-            className="gai-chart-travel"
-            opacity="0.85"
           />
           {[
             [118, 650],
@@ -246,26 +238,36 @@ export const GaiLoginStormBackdrop = memo(function GaiLoginStormBackdrop() {
         <line x1="1335" y1="900" x2="1600" y2="735" stroke="#FFE36E" strokeOpacity="0.78" strokeWidth="2.2" />
         <line x1="1410" y1="900" x2="1600" y2="782" stroke="#FFC400" strokeOpacity="0.58" strokeWidth="1.4" />
 
-        {/* === ANIMATED BRANCHING GOLDEN LIGHTNING STRIKES === */}
+        {/* === ANIMATED BRANCHING GOLDEN LIGHTNING STRIKES (layered vector glow, zero SVG blur filter) === */}
 
         {/* 1. Primary Center-Sky Branching Lightning Strike (7.4s staggered cycle) */}
-        <g className="gai-lightning-primary" filter="url(#loginBoltGlow)">
-          {/* Outer amber-gold plasma halo */}
+        <g className="gai-lightning-primary">
+          {/* Wide soft outer plasma aura */}
+          <path
+            d="M 792 0 L 764 76 L 788 86 L 742 178 L 764 190 L 698 292 L 724 304 L 664 410"
+            fill="none"
+            stroke="#E5A900"
+            strokeWidth="14"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity="0.16"
+          />
+          {/* Inner amber-gold plasma halo */}
           <path
             d="M 792 0 L 764 76 L 788 86 L 742 178 L 764 190 L 698 292 L 724 304 L 664 410"
             fill="none"
             stroke="#FFC400"
-            strokeWidth="7"
+            strokeWidth="6.5"
             strokeLinecap="round"
             strokeLinejoin="round"
-            opacity="0.48"
+            opacity="0.46"
           />
           {/* Main bolt bright gold-white core */}
           <path
             d="M 792 0 L 764 76 L 788 86 L 742 178 L 764 190 L 698 292 L 724 304 L 664 410"
             fill="none"
             stroke="#FFF7CC"
-            strokeWidth="2.8"
+            strokeWidth="2.6"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -304,7 +306,16 @@ export const GaiLoginStormBackdrop = memo(function GaiLoginStormBackdrop() {
         </g>
 
         {/* 2. Secondary Left-Cloud Staggered Strike (11.2s cycle) */}
-        <g className="gai-lightning-left" filter="url(#loginBoltGlow)">
+        <g className="gai-lightning-left">
+          <path
+            d="M 386 0 L 368 62 L 388 74 L 344 156 L 362 168 L 318 236"
+            fill="none"
+            stroke="#E5A900"
+            strokeWidth="12"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity="0.14"
+          />
           <path
             d="M 386 0 L 368 62 L 388 74 L 344 156 L 362 168 L 318 236"
             fill="none"
@@ -312,7 +323,7 @@ export const GaiLoginStormBackdrop = memo(function GaiLoginStormBackdrop() {
             strokeWidth="5.5"
             strokeLinecap="round"
             strokeLinejoin="round"
-            opacity="0.44"
+            opacity="0.42"
           />
           <path
             d="M 386 0 L 368 62 L 388 74 L 344 156 L 362 168 L 318 236"
@@ -332,7 +343,16 @@ export const GaiLoginStormBackdrop = memo(function GaiLoginStormBackdrop() {
         </g>
 
         {/* 3. Staggered Right-Cloud Fork Strike (13.6s cycle) */}
-        <g className="gai-lightning-right" filter="url(#loginBoltGlow)">
+        <g className="gai-lightning-right">
+          <path
+            d="M 1228 0 L 1252 58 L 1232 68 L 1268 142 L 1246 154 L 1286 226"
+            fill="none"
+            stroke="#E5A900"
+            strokeWidth="11"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity="0.14"
+          />
           <path
             d="M 1228 0 L 1252 58 L 1232 68 L 1268 142 L 1246 154 L 1286 226"
             fill="none"
