@@ -5,6 +5,7 @@ from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+import ipaddress
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 import ssl
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import asyncpg
 import httpx
@@ -856,13 +858,23 @@ async def pull_latest_from_supabase() -> dict[str, Any] | None:
     return None
 
 
+def _should_verify_tls(url: str) -> bool:
+    """Keep strict TLS verification for domains; allow self/domain-SAN cert over private VPC IP literals."""
+    try:
+        host = (urlparse(url).hostname or "").strip()
+        return not ipaddress.ip_address(host).is_private
+    except ValueError:
+        return True
+
+
 async def push_snapshot_to_standby(snapshot: dict[str, Any]) -> bool:
     if not settings.STANDBY_SYNC_URL.strip():
         return False
+    base_url = settings.STANDBY_SYNC_URL.strip().rstrip("/")
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=5.0, verify=_should_verify_tls(base_url)) as client:
             resp = await client.post(
-                f"{settings.STANDBY_SYNC_URL.strip().rstrip('/')}/api/v1/system/restore?confirm=true&force=true&replicate=true",
+                f"{base_url}/api/v1/system/restore?confirm=true&force=true&replicate=true",
                 content=dumps_json(snapshot).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
