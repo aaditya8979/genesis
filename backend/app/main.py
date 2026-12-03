@@ -18,7 +18,7 @@ from fastapi.responses import ORJSONResponse
 import orjson
 from pydantic import BaseModel, EmailStr, Field, field_validator
 import random
-from sqlalchemy import delete, desc, func, select, text, update
+from sqlalchemy import delete, desc, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,16 +33,12 @@ from app.auth import (
     get_current_user,
     get_ws_client_key,
     hash_login_code,
-    request_code_create_limiter,
-    request_code_ip_limiter,
-    request_code_reg_limiter,
-    semi_admin_code_limiter,
+    is_default_access_code,
     student_code_limiter,
     student_ip_limiter,
     student_ip_reg_limiter,
     verify_admin,
     verify_login_code,
-    verify_semi_admin,
     verify_sync_or_admin,
 )
 from app.backup_manager import (
@@ -139,7 +135,7 @@ class StudentLoginRequest(BaseModel):
     def check_login_code(cls, v: str) -> str:
         cleaned = (v or "").strip().upper()
         if len(cleaned) < 4:
-            raise ValueError("One-time access code is required.")
+            raise ValueError("Access code is required.")
         return cleaned
 
 
@@ -213,20 +209,30 @@ class VolatilityRegimeRequest(BaseModel):
 
 
 class RealUserImportItem(BaseModel):
-    email: EmailStr
+    email: EmailStr | None = None
     registration_no: str = Field(..., min_length=3, max_length=50)
     full_name: str = Field(default="", max_length=150)
+    login_code: str | None = Field(default=None, min_length=4, max_length=20)
 
     @field_validator("registration_no")
     @classmethod
     def check_reg_no(cls, v: str) -> str:
         return _clean_reg_no(v)
 
+    @field_validator("login_code")
+    @classmethod
+    def check_opt_login_code(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip().upper()
+        return cleaned or None
+
 
 class BulkImportRealUsersRequest(BaseModel):
     participants: list[RealUserImportItem] = Field(..., min_length=1, max_length=1500)
     starting_cash: float = Field(default=25000.0, ge=1.0, le=500000.0)
     issue_codes: bool = True
+    overwrite_codes: bool = False
 
     @field_validator("starting_cash")
     @classmethod
@@ -237,81 +243,6 @@ class BulkImportRealUsersRequest(BaseModel):
 class CohortUpdateRequest(BaseModel):
     registration_no: str = Field(..., min_length=3, max_length=50)
     cohort: str = Field(..., pattern="^(REAL|DUMMY)$")
-
-    @field_validator("registration_no")
-    @classmethod
-    def check_reg_no(cls, v: str) -> str:
-        return _clean_reg_no(v)
-
-
-def _require_vitb_email(email_raw: str) -> str:
-    cleaned = (email_raw or "").strip().lower()
-    if not cleaned.endswith("@vitbhopal.ac.in"):
-        raise ValueError("Official VIT Bhopal email (@vitbhopal.ac.in) is required.")
-    return cleaned
-
-
-class RequestVerificationCodeRequest(BaseModel):
-    email: EmailStr
-    registration_no: str = Field(..., min_length=3, max_length=50)
-    full_name: str | None = Field(default=None, max_length=150)
-
-    @field_validator("email")
-    @classmethod
-    def check_vitb_email(cls, v: EmailStr) -> str:
-        return _require_vitb_email(str(v))
-
-    @field_validator("registration_no")
-    @classmethod
-    def check_reg_no(cls, v: str) -> str:
-        return _clean_reg_no(v)
-
-
-class SemiAdminLoginRequest(BaseModel):
-    email: EmailStr
-    volunteer_code: str = Field(..., min_length=4, max_length=32)
-
-    @field_validator("email")
-    @classmethod
-    def check_vitb_email(cls, v: EmailStr) -> str:
-        return _require_vitb_email(str(v))
-
-    @field_validator("volunteer_code")
-    @classmethod
-    def check_code(cls, v: str) -> str:
-        return (v or "").strip().upper()
-
-
-class SemiAdminAssignRequest(BaseModel):
-    email: EmailStr
-    registration_no: str = Field(..., min_length=3, max_length=50)
-    full_name: str | None = Field(default=None, max_length=150)
-
-    @field_validator("email")
-    @classmethod
-    def check_vitb_email(cls, v: EmailStr) -> str:
-        return _require_vitb_email(str(v))
-
-    @field_validator("registration_no")
-    @classmethod
-    def check_reg_no(cls, v: str) -> str:
-        return _clean_reg_no(v)
-
-
-class SemiAdminToggleRequest(BaseModel):
-    active: bool
-    regenerate_code: bool = False
-
-
-class SemiAdminIssueCodeRequest(BaseModel):
-    email: EmailStr
-    registration_no: str = Field(..., min_length=3, max_length=50)
-    full_name: str | None = Field(default=None, max_length=150)
-
-    @field_validator("email")
-    @classmethod
-    def check_vitb_email(cls, v: EmailStr) -> str:
-        return _require_vitb_email(str(v))
 
     @field_validator("registration_no")
     @classmethod
@@ -345,22 +276,8 @@ async def ensure_schema_migrations(conn) -> None:
             await conn.execute(text("ALTER TABLE users ADD COLUMN login_code_hash VARCHAR(128)"))
         if "login_code_issued_at" not in u_cols:
             await conn.execute(text("ALTER TABLE users ADD COLUMN login_code_issued_at TIMESTAMP"))
-        if "is_semi_admin" not in u_cols:
-            await conn.execute(text("ALTER TABLE users ADD COLUMN is_semi_admin BOOLEAN NOT NULL DEFAULT 0"))
-        if "semi_admin_code_hash" not in u_cols:
-            await conn.execute(text("ALTER TABLE users ADD COLUMN semi_admin_code_hash VARCHAR(128)"))
-        if "semi_admin_code_enc" not in u_cols:
-            await conn.execute(text("ALTER TABLE users ADD COLUMN semi_admin_code_enc VARCHAR(256)"))
         if "active_login_code_enc" not in u_cols:
             await conn.execute(text("ALTER TABLE users ADD COLUMN active_login_code_enc VARCHAR(256)"))
-        if "last_login_code_hash" not in u_cols:
-            await conn.execute(text("ALTER TABLE users ADD COLUMN last_login_code_hash VARCHAR(128)"))
-        if "last_login_code_enc" not in u_cols:
-            await conn.execute(text("ALTER TABLE users ADD COLUMN last_login_code_enc VARCHAR(256)"))
-        if "semi_admin_issued_by" not in u_cols:
-            await conn.execute(text("ALTER TABLE users ADD COLUMN semi_admin_issued_by VARCHAR(255)"))
-        if "verification_requested_at" not in u_cols:
-            await conn.execute(text("ALTER TABLE users ADD COLUMN verification_requested_at TIMESTAMP"))
 
         h_cols = {row[1] for row in (await conn.execute(text("PRAGMA table_info(holdings)"))).fetchall()}
         if "locked_collateral" not in h_cols:
@@ -377,14 +294,14 @@ async def ensure_schema_migrations(conn) -> None:
         await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_users_cohort ON users (cohort)"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS login_code_hash VARCHAR(128)"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS login_code_issued_at TIMESTAMPTZ"))
-        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_semi_admin BOOLEAN NOT NULL DEFAULT FALSE"))
-        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS semi_admin_code_hash VARCHAR(128)"))
-        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS semi_admin_code_enc VARCHAR(256)"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS active_login_code_enc VARCHAR(256)"))
-        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_code_hash VARCHAR(128)"))
-        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_code_enc VARCHAR(256)"))
-        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS semi_admin_issued_by VARCHAR(255)"))
-        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_requested_at TIMESTAMPTZ"))
+        await conn.execute(text("ALTER TABLE users DROP COLUMN IF EXISTS is_semi_admin"))
+        await conn.execute(text("ALTER TABLE users DROP COLUMN IF EXISTS semi_admin_code_hash"))
+        await conn.execute(text("ALTER TABLE users DROP COLUMN IF EXISTS semi_admin_code_enc"))
+        await conn.execute(text("ALTER TABLE users DROP COLUMN IF EXISTS last_login_code_hash"))
+        await conn.execute(text("ALTER TABLE users DROP COLUMN IF EXISTS last_login_code_enc"))
+        await conn.execute(text("ALTER TABLE users DROP COLUMN IF EXISTS semi_admin_issued_by"))
+        await conn.execute(text("ALTER TABLE users DROP COLUMN IF EXISTS verification_requested_at"))
         await conn.execute(text("ALTER TABLE holdings ADD COLUMN IF NOT EXISTS locked_collateral NUMERIC(14, 2) NOT NULL DEFAULT 0.00"))
 
         await conn.execute(text("ALTER TABLE transactions DROP CONSTRAINT IF EXISTS transactions_client_order_id_key"))
@@ -618,9 +535,6 @@ async def compute_admin_overview(db: AsyncSession, force: bool = False) -> dict:
             real_net_worth_pool += net_worth
 
         active_code_plain = decrypt_code(getattr(u, "active_login_code_enc", None))
-        req_ts = getattr(u, "verification_requested_at", None)
-        is_sa = bool(getattr(u, "is_semi_admin", False))
-        sa_code_hash = getattr(u, "semi_admin_code_hash", None)
 
         participants.append({
             "user_id": u.id,
@@ -629,11 +543,8 @@ async def compute_admin_overview(db: AsyncSession, force: bool = False) -> dict:
             "full_name": u.full_name,
             "cohort": cohort,
             "is_frozen": u.is_frozen,
-            "is_semi_admin": is_sa,
             "has_active_code": bool(getattr(u, "login_code_hash", None)),
             "active_code": active_code_plain,
-            "issued_by": getattr(u, "semi_admin_issued_by", None),
-            "verification_requested_at": req_ts.isoformat() if req_ts else None,
             "cash_balance": float(cash),
             "collateral_locked": float(collat),
             "holdings_value": float(long_val),
@@ -646,39 +557,6 @@ async def compute_admin_overview(db: AsyncSession, force: bool = False) -> dict:
             "net_return_pct": net_return_pct,
             "positions_count": len(u_holdings),
         })
-
-    semi_admins = [
-        {
-            "user_id": u.id,
-            "email": u.email,
-            "registration_no": u.registration_no,
-            "full_name": u.full_name,
-            "is_semi_admin": bool(getattr(u, "is_semi_admin", False)),
-            "semi_admin_code": decrypt_code(getattr(u, "semi_admin_code_enc", None)),
-            "is_frozen": u.is_frozen,
-        }
-        for u in users
-        if getattr(u, "is_semi_admin", False) or getattr(u, "semi_admin_code_hash", None)
-    ]
-
-    pending_requests = sorted(
-        [
-            {
-                "user_id": p["user_id"],
-                "email": p["email"],
-                "registration_no": p["registration_no"],
-                "full_name": p["full_name"],
-                "verification_requested_at": p["verification_requested_at"],
-                "has_active_code": p["has_active_code"],
-                "active_code": p["active_code"],
-                "issued_by": p["issued_by"],
-            }
-            for p in participants
-            if p["cohort"] == "REAL" and (p["verification_requested_at"] is not None or p["has_active_code"])
-        ],
-        key=lambda r: (bool(r["has_active_code"]), r["verification_requested_at"] or ""),
-        reverse=False,
-    )
 
     participants.sort(key=lambda x: x["net_worth"], reverse=True)
     top_stocks_exposure = sorted(
@@ -724,8 +602,6 @@ async def compute_admin_overview(db: AsyncSession, force: bool = False) -> dict:
         "event_feed": list(market_engine.event_feed),
         "chart_markers": list(market_engine.chart_markers),
         "participants": participants,
-        "semi_admins": semi_admins,
-        "pending_requests": pending_requests,
         "top_exposure": top_stocks_exposure,
         "recent_logs": logs,
         "backup_status": get_backup_status(),
@@ -804,6 +680,27 @@ async def run_autonomous_dummy_bot_trades(db: AsyncSession) -> None:
             await db.rollback()
 
 
+async def prune_excess_dummy_transactions(db: AsyncSession, keep_limit: int = 300) -> None:
+    """Keep Postgres lean on 1GB EC2 by trimming old synthetic DUMMY bot trades while preserving 100% of REAL trades."""
+    dummy_ids_sub = select(User.id).where(User.cohort == "DUMMY")
+    keep_res = await db.execute(
+        select(Transaction.id)
+        .where(Transaction.user_id.in_(dummy_ids_sub))
+        .order_by(desc(Transaction.created_at))
+        .limit(keep_limit)
+    )
+    keep_ids = {r[0] for r in keep_res.fetchall()}
+    if len(keep_ids) < keep_limit:
+        return
+    await db.execute(
+        delete(Transaction).where(
+            Transaction.user_id.in_(dummy_ids_sub),
+            ~Transaction.id.in_(keep_ids),
+        )
+    )
+    await db.commit()
+
+
 async def market_tick_loop() -> None:
     tick_count = 0
     while True:
@@ -827,6 +724,8 @@ async def market_tick_loop() -> None:
                 async with AsyncSessionLocal() as db:
                     await run_autonomous_dummy_bot_trades(db)
                     await run_short_squeeze_supervisor(db)
+                    if tick_count % 120 == 0:
+                        await prune_excess_dummy_transactions(db)
                     # P6 fix: Recalculate admin telemetry every 12s (within 10-15s budget)
                     if tick_count % 12 == 0 and ws_manager.admin_sockets:
                         overview = await compute_admin_overview(db, force=True)
@@ -915,20 +814,8 @@ async def health_check():
 
 
 # ---------------------------------------------------------------------------
-# Pre-Registered Student Login (with Single-Use Code) & Rate-Limited Admin Auth
+# Pre-Registered Student Login (Permanent 5-Char + Default Codes) & Admin Auth
 # ---------------------------------------------------------------------------
-async def _notify_checkin_listeners(db: AsyncSession) -> None:
-    """Signal Admin & active Semi-Admin Volunteer tabs immediately when verification queue changes."""
-    payload = {"event": "CHECKIN_QUEUE_UPDATE"}
-    await ws_manager.broadcast_admin(payload)
-    sa_res = await db.execute(
-        select(User.id).where(User.is_semi_admin == True, User.is_frozen == False)  # noqa: E712
-    )
-    sa_ids = [r[0] for r in sa_res.fetchall()]
-    if sa_ids:
-        await asyncio.gather(*(ws_manager.send_to_user(uid, payload) for uid in sa_ids), return_exceptions=True)
-
-
 @app.get("/api/v1/auth/test-access")
 async def get_test_access_info():
     """Never expose dummy credentials or test codes on the login UI unless OPEN_TEST_ACCESS_CODE is explicitly set."""
@@ -941,168 +828,7 @@ async def get_test_access_info():
     }
 
 
-MAX_SELF_REGISTERED_REAL_USERS = 1600
-
-
-@app.post("/api/v1/auth/request-code")
-async def request_verification_code(
-    body: RequestVerificationCodeRequest,
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-):
-    """Allow an attendee on the login screen with @vitbhopal.ac.in email to join the Volunteer/Admin verification queue."""
-    email = body.email
-    reg_no = body.registration_no
-    client_ip = get_client_key(request)
-    ip_key = f"req_code:{client_ip}"
-    reg_key = f"req_code_reg:{reg_no}"
-    create_key = f"req_code_create:{client_ip}"
-    request_code_ip_limiter.check_or_raise(ip_key)
-    request_code_reg_limiter.check_or_raise(reg_key)
-
-    dummy_demo_reg = (settings.DUMMY_DEMO_REG_NO or "").strip().upper()
-    if (
-        email.endswith("@dummy.genesis2026.in")
-        or reg_no.startswith("25DMY")
-        or reg_no.startswith("25STR")
-        or reg_no == "24BCE9001"
-        or (dummy_demo_reg and reg_no == dummy_demo_reg)
-    ):
-        request_code_ip_limiter.record_failure(ip_key)
-        raise HTTPException(
-            status_code=403,
-            detail="Bot or dummy demo accounts cannot request volunteer verification codes.",
-        )
-
-    u_reg = (await db.execute(select(User).where(User.registration_no == reg_no))).scalar_one_or_none()
-    u_email = (await db.execute(select(User).where(func.lower(User.email) == email))).scalar_one_or_none()
-    if u_reg is not None and u_email is not None and u_reg.id != u_email.id:
-        request_code_ip_limiter.record_failure(ip_key)
-        raise HTTPException(
-            status_code=409,
-            detail="Registration number and university email belong to different accounts.",
-        )
-    if u_reg is not None and u_reg.email.lower() != email:
-        request_code_ip_limiter.record_failure(ip_key)
-        raise HTTPException(
-            status_code=401,
-            detail="Email does not match the registered account for this Registration Number.",
-        )
-    if u_email is not None and u_email.registration_no != reg_no:
-        request_code_ip_limiter.record_failure(ip_key)
-        raise HTTPException(
-            status_code=409,
-            detail="This university email is already linked to a different Registration Number.",
-        )
-
-    now = datetime.now(timezone.utc)
-    user = u_reg or u_email
-    if user is not None:
-        if user.cohort != "REAL" or user.role != "PARTICIPANT":
-            raise HTTPException(status_code=403, detail="Administrative or bot accounts cannot check in here.")
-        if body.full_name and body.full_name.strip() and not user.full_name:
-            user.full_name = body.full_name.strip()
-        user.verification_requested_at = now
-        request_code_reg_limiter.record_failure(reg_key)
-    else:
-        request_code_create_limiter.check_or_raise(create_key)
-        real_total = (
-            await db.execute(
-                select(func.count(User.id)).where(User.cohort == "REAL", User.role == "PARTICIPANT")
-            )
-        ).scalar() or 0
-        if real_total >= MAX_SELF_REGISTERED_REAL_USERS:
-            raise HTTPException(
-                status_code=403,
-                detail="Self-registration capacity reached. Please check in directly at the Volunteer Desk.",
-            )
-        request_code_create_limiter.record_failure(create_key)
-        request_code_reg_limiter.record_failure(reg_key)
-        user = User(
-            email=email,
-            registration_no=reg_no,
-            full_name=(body.full_name or "").strip() or reg_no,
-            role="PARTICIPANT",
-            cohort="REAL",
-            status="APPROVED",
-            is_frozen=False,
-            verification_requested_at=now,
-        )
-        db.add(user)
-        await db.flush()
-        db.add(Wallet(
-            user_id=user.id,
-            cash_balance=d2(settings.STARTING_CASH),
-            collateral_locked=Decimal("0.00"),
-            total_credited=d2(settings.STARTING_CASH),
-            topup_count=0,
-        ))
-
-    await db.commit()
-    _invalidate_overview_cache()
-    bump_ledger_version()
-    await _notify_checkin_listeners(db)
-    return {
-        "status": "REQUESTED",
-        "registration_no": user.registration_no,
-        "email": user.email,
-        "has_active_code": bool(user.login_code_hash),
-        "message": "Verification requested! A GENESIS volunteer or check-in desk will issue your unique code shortly.",
-    }
-
-
-@app.post("/api/v1/auth/semi-admin-login")
-async def semi_admin_login(
-    body: SemiAdminLoginRequest,
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-):
-    """Sign in to an assigned Event Volunteer (Semi-Admin) Check-In Desk using official email + special volunteer code."""
-    email = body.email
-    client_ip = get_client_key(request)
-    ip_key = f"sa_ip:{client_ip}"
-    acct_key = f"sa_acct:{email}"
-    semi_admin_code_limiter.check_or_raise(ip_key)
-    semi_admin_code_limiter.check_or_raise(acct_key)
-
-    user = (
-        await db.execute(
-            select(User).where(func.lower(User.email) == email).execution_options(populate_existing=True)
-        )
-    ).scalar_one_or_none()
-    if (
-        user is None
-        or user.role != "PARTICIPANT"
-        or user.is_frozen
-        or not bool(getattr(user, "is_semi_admin", False))
-        or not verify_login_code(body.volunteer_code, getattr(user, "semi_admin_code_hash", None))
-    ):
-        semi_admin_code_limiter.record_failure(ip_key)
-        semi_admin_code_limiter.record_failure(acct_key)
-        raise HTTPException(
-            status_code=403,
-            detail="Invalid volunteer email/code, or Semi-Admin access is currently paused by Main Admin.",
-        )
-
-    semi_admin_code_limiter.clear(ip_key)
-    semi_admin_code_limiter.clear(acct_key)
-    token = create_access_token(user.id, user.email, user.registration_no, "PARTICIPANT")
-    portfolio = await compute_user_portfolio(db, user.id)
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "registration_no": user.registration_no,
-            "full_name": user.full_name,
-            "cohort": user.cohort,
-            "role": "PARTICIPANT",
-            "is_frozen": user.is_frozen,
-            "is_semi_admin": True,
-        },
-        "portfolio": portfolio,
-    }
+MAX_REAL_PARTICIPANTS = 2000
 
 
 @app.post("/api/v1/auth/login")
@@ -1112,6 +838,7 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
     submitted_code = (body.login_code or "").strip().upper()
     open_code = (settings.OPEN_TEST_ACCESS_CODE or "").strip().upper()
     using_open_test_code = bool(open_code) and hmac.compare_digest(submitted_code, open_code)
+    using_default_code = is_default_access_code(submitted_code, settings.DEFAULT_ACCESS_CODES)
 
     client_ip = get_client_key(request)
     rate_key = f"login:{reg_no}"
@@ -1130,20 +857,21 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
     dummy_demo_reg = (settings.DUMMY_DEMO_REG_NO or "").strip().upper()
     is_bot_identity = (
         email.endswith("@dummy.genesis2026.in")
+        or email.endswith("@pending.genesis2026.in")
         or ((reg_no.startswith("25DMY") or reg_no.startswith("25STR") or reg_no == "24BCE9001") and reg_no != dummy_demo_reg)
     )
     if is_bot_identity:
         _record_login_failure()
         raise HTTPException(
             status_code=403,
-            detail="Bot or administrative accounts cannot sign in via student floor login.",
+            detail="Bot, placeholder, or administrative emails cannot sign in here.",
         )
 
     res_reg = await db.execute(select(User).where(User.registration_no == reg_no))
     user = res_reg.scalar_one_or_none()
 
-    if user is None and using_open_test_code:
-        # Open testing floor when explicitly enabled in .env
+    if user is None and (using_default_code or using_open_test_code):
+        # Allow any valid attendee holding one of the 5 reusable default codes (or open test code)
         res_em = await db.execute(select(User).where(func.lower(User.email) == email))
         existing_by_email = res_em.scalar_one_or_none()
         if existing_by_email is not None:
@@ -1151,6 +879,16 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
             raise HTTPException(
                 status_code=409,
                 detail="This email is already registered under a different Registration Number.",
+            )
+        real_total = (
+            await db.execute(
+                select(func.count(User.id)).where(User.cohort == "REAL", User.role == "PARTICIPANT")
+            )
+        ).scalar() or 0
+        if real_total >= MAX_REAL_PARTICIPANTS:
+            raise HTTPException(
+                status_code=403,
+                detail="Participant floor capacity reached. Contact the organizing team.",
             )
         new_user = User(
             email=email,
@@ -1189,7 +927,7 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
         _record_login_failure()
         raise HTTPException(
             status_code=403,
-            detail="Not on the pre-registered participant list. Click 'Request Verification Code' first or visit the volunteer desk.",
+            detail="Not on the pre-registered participant list. Verify your Registration Number or contact organizers.",
         )
 
     is_configured_dummy_demo = (
@@ -1204,12 +942,6 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
             status_code=403,
             detail="Bot or administrative accounts cannot sign in via student floor login.",
         )
-    if user.email.lower() != email:
-        _record_login_failure()
-        raise HTTPException(
-            status_code=401,
-            detail="Email does not match the pre-registered account for this Registration Number.",
-        )
 
     is_private_dummy_demo_code = (
         is_configured_dummy_demo
@@ -1218,62 +950,56 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
         and hmac.compare_digest(submitted_code, settings.DUMMY_DEFAULT_ACCESS_CODE.strip().upper())
     )
 
-    is_sqlite = db.bind.dialect.name == "sqlite" if db.bind else False
     async with _user_locks[user.id]:
-        # populate_existing ensures we never read a stale cached login_code_hash from AsyncSession's identity map
         u_stmt = select(User).where(User.id == user.id).execution_options(populate_existing=True)
-        if not is_sqlite:
-            u_stmt = u_stmt.with_for_update()
         locked_user = (await db.execute(u_stmt)).scalar_one_or_none()
         if locked_user is None:
             _record_login_failure()
             raise HTTPException(
                 status_code=401,
-                detail="Invalid, missing, or already-used one-time access code. Request a code from a volunteer.",
+                detail="Invalid access code. Re-enter your assigned 5-character code.",
             )
 
-        if not using_open_test_code and not is_private_dummy_demo_code:
-            if not verify_login_code(submitted_code, locked_user.login_code_hash):
-                _record_login_failure()
-                raise HTTPException(
-                    status_code=401,
-                    detail="Invalid, missing, or already-used one-time access code. Request a code from a volunteer.",
-                )
-
-            # Consume the one-time access code atomically with WHERE check before issuing JWT
-            # Save as last_login_code_* so an explicit Sign Out restores re-entry with their verified code.
-            expected_hash = locked_user.login_code_hash
-            expected_enc = getattr(locked_user, "active_login_code_enc", None)
-            upd_res = await db.execute(
-                update(User)
-                .where(User.id == locked_user.id, User.login_code_hash == expected_hash)
-                .values(
-                    login_code_hash=None,
-                    active_login_code_enc=None,
-                    last_login_code_hash=expected_hash,
-                    last_login_code_enc=expected_enc,
-                    semi_admin_issued_by=None,
-                    login_code_issued_at=None,
-                    verification_requested_at=None,
-                )
+        # Verify code BEFORE email binding so invalid callers cannot claim or probe a pre-seeded user
+        code_valid = (
+            using_open_test_code
+            or using_default_code
+            or is_private_dummy_demo_code
+            or verify_login_code(submitted_code, locked_user.login_code_hash)
+        )
+        if not code_valid:
+            _record_login_failure()
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid access code. Re-enter your assigned 5-character code.",
             )
-            if upd_res.rowcount != 1:
-                await db.rollback()
+
+        mutated = False
+        # Pre-seeded spreadsheet users start with @pending.genesis2026.in; bind their real email on first sign-in
+        if locked_user.email.lower().endswith("@pending.genesis2026.in"):
+            conflict_res = await db.execute(
+                select(User.id).where(func.lower(User.email) == email, User.id != locked_user.id)
+            )
+            if conflict_res.scalar_one_or_none() is not None:
                 _record_login_failure()
                 raise HTTPException(
-                    status_code=401,
-                    detail="Invalid, missing, or already-used one-time access code. Request a code from a volunteer.",
+                    status_code=409,
+                    detail="This email is already linked to a different Registration Number.",
                 )
-            locked_user.login_code_hash = None
-            locked_user.active_login_code_enc = None
-            locked_user.last_login_code_hash = expected_hash
-            locked_user.last_login_code_enc = expected_enc
-            locked_user.semi_admin_issued_by = None
-            locked_user.login_code_issued_at = None
-            locked_user.verification_requested_at = None
+            locked_user.email = email
+            mutated = True
+        elif locked_user.email.lower() != email:
+            _record_login_failure()
+            raise HTTPException(
+                status_code=401,
+                detail="Email does not match the registered account for this Registration Number.",
+            )
 
-        if body.full_name and body.full_name.strip() and not locked_user.full_name:
+        if body.full_name and body.full_name.strip() and (
+            not locked_user.full_name or locked_user.full_name == locked_user.registration_no
+        ):
             locked_user.full_name = body.full_name.strip()
+            mutated = True
 
         w_check = await db.execute(select(Wallet.id).where(Wallet.user_id == locked_user.id))
         if w_check.scalar_one_or_none() is None:
@@ -1284,12 +1010,14 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
                 total_credited=d2(settings.STARTING_CASH),
                 topup_count=0,
             ))
+            mutated = True
 
-        await db.commit()
+        if mutated:
+            await db.commit()
+            _invalidate_overview_cache()
+            bump_ledger_version()
         student_ip_reg_limiter.clear(ip_reg_key)
         student_code_limiter.clear(rate_key)
-        _invalidate_overview_cache()
-        bump_ledger_version()
 
     token = create_access_token(locked_user.id, locked_user.email, locked_user.registration_no, "PARTICIPANT")
     portfolio = await compute_user_portfolio(db, locked_user.id)
@@ -1304,35 +1032,14 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
             "cohort": locked_user.cohort,
             "role": "PARTICIPANT",
             "is_frozen": locked_user.is_frozen,
-            "is_semi_admin": bool(getattr(locked_user, "is_semi_admin", False)),
         },
         "portfolio": portfolio,
     }
 
 
 @app.post("/api/v1/auth/logout")
-async def student_logout(
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Restore a verified participant's login pass on explicit Sign Out so they can log back in smoothly."""
-    if user.role == "PARTICIPANT" and user.cohort == "REAL":
-        async with _user_locks[user.id]:
-            u_stmt = select(User).where(User.id == user.id).execution_options(populate_existing=True)
-            locked = (await db.execute(u_stmt)).scalar_one_or_none()
-            if locked is not None:
-                if getattr(locked, "last_login_code_hash", None) and not locked.login_code_hash:
-                    locked.login_code_hash = locked.last_login_code_hash
-                    locked.active_login_code_enc = getattr(locked, "last_login_code_enc", None)
-                    locked.login_code_issued_at = datetime.now(timezone.utc)
-                elif not locked.login_code_hash and getattr(locked, "verification_requested_at", None) is None:
-                    locked.verification_requested_at = datetime.now(timezone.utc)
-                await db.commit()
-                student_code_limiter.clear(f"login:{locked.registration_no}")
-                student_ip_reg_limiter.clear_matching(f":{locked.registration_no}")
-                _invalidate_overview_cache()
-                bump_ledger_version()
-                await _notify_checkin_listeners(db)
+async def student_logout(_user: User = Depends(get_current_user)):
+    """Acknowledge explicit participant Sign Out cleanly (assigned codes remain permanently reusable)."""
     return {"status": "LOGGED_OUT"}
 
 
@@ -1394,7 +1101,6 @@ async def bootstrap_terminal(user: User = Depends(get_current_user), db: AsyncSe
             "full_name": user.full_name,
             "cohort": getattr(user, "cohort", "REAL"),
             "is_frozen": user.is_frozen,
-            "is_semi_admin": bool(getattr(user, "is_semi_admin", False)),
         },
         "portfolio": portfolio,
         "transactions": tx_list,
@@ -1450,7 +1156,6 @@ async def my_portfolio(user: User = Depends(get_current_user), db: AsyncSession 
     portfolio_read_limiter.check_or_raise(user.id)
     portfolio = await compute_user_portfolio(db, user.id)
     portfolio["is_frozen"] = user.is_frozen
-    portfolio["is_semi_admin"] = bool(getattr(user, "is_semi_admin", False))
     return portfolio
 
 
@@ -1482,15 +1187,16 @@ async def admin_import_real_users(
     _admin=Depends(verify_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Pre-register or upsert Real Participants and issue single-use access codes."""
+    """Pre-register or upsert Real Participants and assign permanent 5-character access codes."""
     seen_regs: dict[str, str] = {}
     seen_emails: dict[str, str] = {}
-    normalized_items: list[tuple[str, str, str]] = []
+    normalized_items: list[tuple[str, str, str, str | None]] = []
 
     for item in body.participants:
-        email = item.email.strip().lower()
         reg_no = item.registration_no
+        email = (str(item.email).strip().lower() if item.email else f"{reg_no.lower()}@pending.genesis2026.in")
         name_val = (item.full_name or reg_no).strip()
+        custom_code = item.login_code.strip().upper() if item.login_code else None
         if reg_no in seen_regs and seen_regs[reg_no] != email:
             raise HTTPException(
                 status_code=409,
@@ -1504,14 +1210,14 @@ async def admin_import_real_users(
         if reg_no not in seen_regs:
             seen_regs[reg_no] = email
             seen_emails[email] = reg_no
-            normalized_items.append((reg_no, email, name_val))
+            normalized_items.append((reg_no, email, name_val, custom_code))
 
     created = 0
     updated = 0
     issued_codes: list[dict[str, str]] = []
     starting = d2(body.starting_cash)
 
-    for reg_no, email, name_val in normalized_items:
+    for reg_no, email, name_val, custom_code in normalized_items:
         u_reg = (await db.execute(select(User).where(User.registration_no == reg_no))).scalar_one_or_none()
         u_email = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
 
@@ -1524,28 +1230,28 @@ async def admin_import_real_users(
 
         user = u_reg or u_email
         if user is not None:
-            user.email = email
+            # Never overwrite an already-verified student email with @pending.genesis2026.in placeholder
+            if not email.endswith("@pending.genesis2026.in") or user.email.endswith("@pending.genesis2026.in"):
+                user.email = email
             user.registration_no = reg_no
             if name_val and name_val != reg_no:
                 user.full_name = name_val
             user.cohort = "REAL"
             user.status = "APPROVED"
-            if body.issue_codes and not user.login_code_hash:
-                raw_code = generate_one_time_code()
+            raw_code = custom_code or (generate_one_time_code(5) if (body.issue_codes and (not user.login_code_hash or body.overwrite_codes)) else None)
+            if raw_code:
                 user.login_code_hash = hash_login_code(raw_code)
                 user.active_login_code_enc = encrypt_code(raw_code)
-                user.semi_admin_issued_by = "MAIN_ADMIN"
                 user.login_code_issued_at = datetime.now(timezone.utc)
-                user.verification_requested_at = None
                 issued_codes.append({
                     "registration_no": reg_no,
-                    "email": email,
+                    "email": user.email,
                     "full_name": user.full_name,
                     "login_code": raw_code,
                 })
             updated += 1
         else:
-            raw_code = generate_one_time_code() if body.issue_codes else None
+            raw_code = custom_code or (generate_one_time_code(5) if body.issue_codes else None)
             user = User(
                 email=email,
                 registration_no=reg_no,
@@ -1556,7 +1262,6 @@ async def admin_import_real_users(
                 is_frozen=False,
                 login_code_hash=hash_login_code(raw_code) if raw_code else None,
                 active_login_code_enc=encrypt_code(raw_code) if raw_code else None,
-                semi_admin_issued_by="MAIN_ADMIN" if raw_code else None,
                 login_code_issued_at=datetime.now(timezone.utc) if raw_code else None,
             )
             db.add(user)
@@ -1608,25 +1313,22 @@ async def admin_issue_login_code(reg_no: str, _admin=Depends(verify_admin), db: 
         user.registration_no == dummy_demo_reg or not user.email.endswith("@dummy.genesis2026.in")
     )
     if (user.cohort != "REAL" and not is_demo_dummy) or user.role != "PARTICIPANT":
-        raise HTTPException(status_code=400, detail="One-time codes cannot be issued for autonomous market bots")
+        raise HTTPException(status_code=400, detail="Access codes cannot be issued for autonomous market bots")
 
-    raw_code = generate_one_time_code()
+    raw_code = generate_one_time_code(5)
     user.login_code_hash = hash_login_code(raw_code)
     user.active_login_code_enc = encrypt_code(raw_code)
-    user.semi_admin_issued_by = "MAIN_ADMIN"
     user.login_code_issued_at = datetime.now(timezone.utc)
-    user.verification_requested_at = None
     db.add(AdminAuditLog(
         action_type="ISSUE_LOGIN_CODE",
         target_user_id=user.id,
-        details=f"Issued fresh one-time login code for {clean_reg}",
+        details=f"Assigned permanent 5-char access code for {clean_reg}",
     ))
     await db.commit()
     student_code_limiter.clear(f"login:{clean_reg}")
     student_ip_reg_limiter.clear_matching(f":{clean_reg}")
     bump_ledger_version()
     _invalidate_overview_cache()
-    await _notify_checkin_listeners(db)
     return {
         "registration_no": clean_reg,
         "email": user.email,
@@ -1667,275 +1369,7 @@ async def admin_delete_user(
     invalidate_backup_cache()
     bump_ledger_version()
     _invalidate_overview_cache()
-    await _notify_checkin_listeners(db)
     return {"status": "DELETED", "registration_no": clean_reg}
-
-
-@app.post("/api/v1/admin/semi-admin/assign")
-async def admin_assign_semi_admin(
-    body: SemiAdminAssignRequest,
-    _admin=Depends(verify_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Assign volunteer Semi-Admin onboarding access & special volunteer code to an official email."""
-    email = body.email
-    reg_no = body.registration_no
-    name_val = (body.full_name or reg_no).strip()
-
-    u_reg = (await db.execute(select(User).where(User.registration_no == reg_no))).scalar_one_or_none()
-    u_email = (await db.execute(select(User).where(func.lower(User.email) == email))).scalar_one_or_none()
-    if u_reg is not None and u_email is not None and u_reg.id != u_email.id:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Conflict: {reg_no} and {email} belong to different accounts.",
-        )
-
-    user = u_reg or u_email
-    raw_sa_code = generate_one_time_code(8)
-    if user is not None:
-        if user.cohort != "REAL" or user.role != "PARTICIPANT":
-            raise HTTPException(status_code=400, detail="Only REAL participant accounts can hold Semi-Admin access.")
-        user.email = email
-        user.registration_no = reg_no
-        if name_val and name_val != reg_no:
-            user.full_name = name_val
-        user.is_semi_admin = True
-        user.semi_admin_code_hash = hash_login_code(raw_sa_code)
-        user.semi_admin_code_enc = encrypt_code(raw_sa_code)
-    else:
-        user = User(
-            email=email,
-            registration_no=reg_no,
-            full_name=name_val,
-            role="PARTICIPANT",
-            cohort="REAL",
-            status="APPROVED",
-            is_frozen=False,
-            is_semi_admin=True,
-            semi_admin_code_hash=hash_login_code(raw_sa_code),
-            semi_admin_code_enc=encrypt_code(raw_sa_code),
-        )
-        db.add(user)
-        await db.flush()
-        db.add(Wallet(
-            user_id=user.id,
-            cash_balance=d2(settings.STARTING_CASH),
-            collateral_locked=Decimal("0.00"),
-            total_credited=d2(settings.STARTING_CASH),
-            topup_count=0,
-        ))
-
-    db.add(AdminAuditLog(
-        action_type="SEMI_ADMIN_ASSIGN",
-        target_user_id=user.id,
-        details=f"Granted Semi-Admin onboarding access to {email} ({user.registration_no})",
-    ))
-    await db.commit()
-    semi_admin_code_limiter.clear(f"sa_acct:{email}")
-    bump_ledger_version()
-    _invalidate_overview_cache()
-    market_engine.bump_account_event()
-    await ws_manager.send_to_user(user.id, {
-        "event": "SEMI_ADMIN_STATUS",
-        "is_semi_admin": True,
-        "message": "Volunteer Semi-Admin access granted by Main Admin.",
-    })
-    return {
-        "user_id": user.id,
-        "email": user.email,
-        "registration_no": user.registration_no,
-        "full_name": user.full_name,
-        "is_semi_admin": True,
-        "semi_admin_code": raw_sa_code,
-    }
-
-
-@app.post("/api/v1/admin/semi-admin/{reg_no}/toggle")
-async def admin_toggle_semi_admin(
-    reg_no: str,
-    body: SemiAdminToggleRequest,
-    _admin=Depends(verify_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Pause (revoke to normal participant) or resume Semi-Admin volunteer access live without page refresh."""
-    try:
-        clean_reg = _clean_reg_no(reg_no)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    user = (await db.execute(select(User).where(User.registration_no == clean_reg))).scalar_one_or_none()
-    if user is None or user.role != "PARTICIPANT" or user.cohort != "REAL":
-        raise HTTPException(status_code=404, detail=f"Volunteer participant {clean_reg} not found")
-
-    user.is_semi_admin = body.active
-    new_code: str | None = None
-    if body.regenerate_code or (body.active and not user.semi_admin_code_hash):
-        new_code = generate_one_time_code(8)
-        user.semi_admin_code_hash = hash_login_code(new_code)
-        user.semi_admin_code_enc = encrypt_code(new_code)
-
-    db.add(AdminAuditLog(
-        action_type="SEMI_ADMIN_RESUME" if body.active else "SEMI_ADMIN_PAUSE",
-        target_user_id=user.id,
-        details=f"{'Resumed' if body.active else 'Paused -> Normal Participant'} Semi-Admin for {clean_reg}",
-    ))
-    await db.commit()
-    semi_admin_code_limiter.clear(f"sa_acct:{user.email.lower()}")
-    bump_ledger_version()
-    _invalidate_overview_cache()
-    market_engine.bump_account_event()
-    await ws_manager.send_to_user(user.id, {
-        "event": "SEMI_ADMIN_STATUS",
-        "is_semi_admin": body.active,
-        "message": (
-            "Volunteer Semi-Admin access resumed by Main Admin!"
-            if body.active
-            else "Volunteer Semi-Admin access paused by Main Admin — operating as normal participant."
-        ),
-    })
-    return {
-        "registration_no": clean_reg,
-        "email": user.email,
-        "is_semi_admin": body.active,
-        "semi_admin_code": new_code or decrypt_code(getattr(user, "semi_admin_code_enc", None)),
-    }
-
-
-@app.get("/api/v1/semi-admin/queue")
-async def semi_admin_checkin_queue(
-    volunteer: User = Depends(verify_semi_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Live participant check-in & verification request queue scoped strictly to onboarding volunteers."""
-    res = await db.execute(
-        select(User).where(User.role == "PARTICIPANT", User.cohort == "REAL")
-    )
-    users = res.scalars().all()
-    items = []
-    for u in users:
-        req_ts = getattr(u, "verification_requested_at", None)
-        has_code = bool(getattr(u, "login_code_hash", None))
-        if req_ts is None and not has_code:
-            continue
-        issued_by = getattr(u, "semi_admin_issued_by", None)
-        items.append({
-            "user_id": u.id,
-            "registration_no": u.registration_no,
-            "email": u.email,
-            "full_name": u.full_name,
-            "verification_requested_at": req_ts.isoformat() if req_ts else None,
-            "has_active_code": has_code,
-            "issued_by": issued_by,
-            # Volunteers only see unredeemed codes that they themselves issued (Main Admin retains all codes)
-            "my_issued_code": (
-                decrypt_code(getattr(u, "active_login_code_enc", None))
-                if has_code and issued_by == volunteer.email
-                else None
-            ),
-        })
-    items.sort(key=lambda r: (bool(r["has_active_code"]), r["verification_requested_at"] or ""))
-    return {
-        "volunteer": {
-            "email": volunteer.email,
-            "registration_no": volunteer.registration_no,
-            "full_name": volunteer.full_name,
-            "is_semi_admin": True,
-        },
-        "queue": items,
-    }
-
-
-@app.post("/api/v1/semi-admin/issue-code")
-async def semi_admin_issue_student_code(
-    body: SemiAdminIssueCodeRequest,
-    volunteer: User = Depends(verify_semi_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Issue a unique single-use participant check-in code (Volunteer / Semi-Admin onboarding only)."""
-    email = body.email
-    reg_no = body.registration_no
-    name_val = (body.full_name or reg_no).strip()
-
-    dummy_demo_reg = (settings.DUMMY_DEMO_REG_NO or "").strip().upper()
-    if (
-        email.endswith("@dummy.genesis2026.in")
-        or reg_no.startswith("25DMY")
-        or reg_no.startswith("25STR")
-        or reg_no == "24BCE9001"
-        or (dummy_demo_reg and reg_no == dummy_demo_reg)
-    ):
-        raise HTTPException(status_code=403, detail="Semi-Admins can only onboard REAL event participants.")
-
-    u_reg = (await db.execute(select(User).where(User.registration_no == reg_no))).scalar_one_or_none()
-    u_email = (await db.execute(select(User).where(func.lower(User.email) == email))).scalar_one_or_none()
-    if u_reg is not None and u_email is not None and u_reg.id != u_email.id:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Conflict: {reg_no} and {email} belong to different accounts.",
-        )
-
-    user = u_reg or u_email
-    raw_code = generate_one_time_code()
-    now = datetime.now(timezone.utc)
-    if user is not None:
-        if user.cohort != "REAL" or user.role != "PARTICIPANT":
-            raise HTTPException(status_code=403, detail="Cannot issue volunteer check-in code for non-participant account.")
-        if user.email.lower() != email or user.registration_no != reg_no:
-            raise HTTPException(
-                status_code=409,
-                detail="Registered email / registration number mismatch for this participant.",
-            )
-        if name_val and name_val != reg_no and not user.full_name:
-            user.full_name = name_val
-        user.login_code_hash = hash_login_code(raw_code)
-        user.active_login_code_enc = encrypt_code(raw_code)
-        user.last_login_code_hash = None
-        user.last_login_code_enc = None
-        user.semi_admin_issued_by = volunteer.email
-        user.login_code_issued_at = now
-        user.verification_requested_at = None
-    else:
-        user = User(
-            email=email,
-            registration_no=reg_no,
-            full_name=name_val,
-            role="PARTICIPANT",
-            cohort="REAL",
-            status="APPROVED",
-            is_frozen=False,
-            login_code_hash=hash_login_code(raw_code),
-            active_login_code_enc=encrypt_code(raw_code),
-            semi_admin_issued_by=volunteer.email,
-            login_code_issued_at=now,
-        )
-        db.add(user)
-        await db.flush()
-        db.add(Wallet(
-            user_id=user.id,
-            cash_balance=d2(settings.STARTING_CASH),
-            collateral_locked=Decimal("0.00"),
-            total_credited=d2(settings.STARTING_CASH),
-            topup_count=0,
-        ))
-
-    db.add(AdminAuditLog(
-        action_type="SEMI_ADMIN_ISSUE_CODE",
-        target_user_id=user.id,
-        details=f"Volunteer {volunteer.email} issued one-time code for {reg_no}",
-    ))
-    await db.commit()
-    student_code_limiter.clear(f"login:{reg_no}")
-    student_ip_reg_limiter.clear_matching(f":{reg_no}")
-    bump_ledger_version()
-    _invalidate_overview_cache()
-    await _notify_checkin_listeners(db)
-    return {
-        "registration_no": user.registration_no,
-        "email": user.email,
-        "full_name": user.full_name,
-        "login_code": raw_code,
-        "issued_by": volunteer.email,
-    }
 
 
 @app.patch("/api/v1/admin/user/cohort")
@@ -2380,8 +1814,8 @@ async def system_restore_from_supabase(
 
 
 MAX_MARKET_SOCKETS = 2500
-MAX_UNAUTH_MARKET_SOCKETS = 150
-UNAUTH_MARKET_WS_TIMEOUT_SEC = 12.0
+MAX_UNAUTH_MARKET_SOCKETS = 300
+UNAUTH_MARKET_WS_TIMEOUT_SEC = 10.0
 
 
 def _is_allowed_ws_origin(websocket: WebSocket) -> bool:

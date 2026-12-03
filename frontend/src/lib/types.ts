@@ -84,7 +84,6 @@ export interface StudentUser {
   registration_no: string;
   full_name: string;
   is_frozen: boolean;
-  is_semi_admin?: boolean;
 }
 
 export type ConnectionMode = "CONNECTING" | "LIVE_WSS" | "POLLING_FALLBACK" | "RECONNECTING";

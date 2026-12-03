@@ -1,16 +1,13 @@
 import { FormEvent, useState } from "react";
 import {
   ArrowRight,
-  CheckCircle2,
   Eye,
   EyeOff,
   Hash,
-  KeyRound,
   Lock,
   Mail,
   ShieldCheck,
   User,
-  UserCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "../lib/gateway";
@@ -20,61 +17,18 @@ import { GaiLoginStormBackdrop } from "./GaiLoginStormBackdrop";
 
 interface Props {
   onSuccess: () => void;
-  onGoSemiAdmin: () => void;
   onGoAdmin: () => void;
 }
 
-export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
+export function LoginGate({ onSuccess, onGoAdmin }: Props) {
   const [email, setEmail] = useState("");
   const [regNo, setRegNo] = useState("");
   const [fullName, setFullName] = useState("");
   const [loginCode, setLoginCode] = useState("");
   const [showCode, setShowCode] = useState(true);
-  const [requestingCode, setRequestingCode] = useState(false);
-  const [requestedBanner, setRequestedBanner] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const hydrateBootstrap = useMarketStore((s) => s.hydrateBootstrap);
-
-  const handleRequestCode = async () => {
-    setErrorMsg(null);
-    setRequestedBanner(null);
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanReg = regNo.trim().toUpperCase();
-    if (!cleanEmail || !cleanEmail.endsWith("@vitbhopal.ac.in")) {
-      const msg = "Enter your official university email ending with @vitbhopal.ac.in.";
-      setErrorMsg(msg);
-      toast.error(msg);
-      return;
-    }
-    if (cleanReg.length < 4) {
-      const msg = "Enter a valid Registration Number (min 4 characters).";
-      setErrorMsg(msg);
-      toast.error(msg);
-      return;
-    }
-
-    setRequestingCode(true);
-    try {
-      const res = await apiFetch<{ message: string; has_active_code?: boolean }>("/api/v1/auth/request-code", {
-        method: "POST",
-        timeoutMs: 12000,
-        body: JSON.stringify({
-          email: cleanEmail,
-          registration_no: cleanReg,
-          full_name: fullName.trim() || undefined,
-        }),
-      });
-      setRequestedBanner(res.message);
-      toast.success("Verification request sent to Volunteer Desk!");
-    } catch (err: any) {
-      const msg = err?.message || "Unable to submit verification request";
-      setErrorMsg(msg);
-      toast.error(msg);
-    } finally {
-      setRequestingCode(false);
-    }
-  };
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -280,33 +234,12 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
               </div>
             </div>
 
-            <button
-              type="button"
-              disabled={requestingCode}
-              onClick={handleRequestCode}
-              className="w-full py-2.5 rounded-xl border border-[#FFC400]/40 bg-[#FFC400]/10 hover:bg-[#FFC400]/18 disabled:opacity-60 text-[#FFE36E] font-semibold text-xs sm:text-sm tracking-wide flex items-center justify-center gap-2 transition-colors"
-            >
-              <KeyRound className="w-4 h-4" />
-              {requestingCode ? "Sending Request to Volunteers..." : "Request Verification Code"}
-            </button>
-
-            {requestedBanner && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="p-3 rounded-xl bg-[#12A88F]/12 border border-[#12A88F]/35 text-xs text-[#12A88F] flex items-start gap-2"
-              >
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{requestedBanner}</span>
-              </div>
-            )}
-
             <div>
               <label
                 htmlFor="student-code"
                 className="block text-[11px] font-semibold uppercase tracking-wider text-[#A1A6B0] mb-1.5"
               >
-                One-Time Verification Code
+                Assigned Special Code
               </label>
               <div className="relative">
                 <Lock
@@ -324,7 +257,7 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
                   autoCapitalize="characters"
                   autoComplete="one-time-code"
                   enterKeyHint="done"
-                  placeholder="6-char code from volunteer"
+                  placeholder="5-char assigned code"
                   value={loginCode}
                   onChange={(e) => setLoginCode(e.target.value.toUpperCase())}
                   className="w-full pl-10 pr-11 py-3 rounded-xl bg-[#101216]/95 border border-[#292D35] font-mono uppercase text-base sm:text-sm text-[#F5F5F5] placeholder:normal-case placeholder:font-sans placeholder:tracking-normal placeholder-[#A1A6B0]/65 focus:outline-none focus:border-[#FFC400] focus:ring-1 focus:ring-[#FFC400]/35 transition-all tracking-widest"
@@ -332,7 +265,7 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
                 <button
                   type="button"
                   onClick={() => setShowCode((v) => !v)}
-                  aria-label={showCode ? "Hide verification code" : "Show verification code"}
+                  aria-label={showCode ? "Hide access code" : "Show access code"}
                   aria-pressed={!showCode}
                   className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#A1A6B0] hover:text-[#FFC400] transition-colors"
                 >
@@ -340,7 +273,7 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
                 </button>
               </div>
               <p className="mt-1.5 text-[11px] text-[#A1A6B0] leading-snug">
-                Returning after signing out? Re-enter your check-in code or request a fresh one anytime.
+                Enter your unique 5-character code assigned for the event (reusable anytime if you sign out).
               </p>
             </div>
 
@@ -370,14 +303,6 @@ export function LoginGate({ onSuccess, onGoSemiAdmin, onGoAdmin }: Props) {
               <span>Port 443 Live</span>
             </div>
             <div className="flex items-center gap-4">
-              <button
-                type="button"
-                onClick={onGoSemiAdmin}
-                className="text-[#FFC400] hover:text-[#FFE36E] font-medium inline-flex items-center gap-1 underline underline-offset-4 transition-colors"
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                Volunteer Desk
-              </button>
               <button
                 type="button"
                 onClick={onGoAdmin}

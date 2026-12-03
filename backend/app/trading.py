@@ -47,6 +47,11 @@ class UserRateLimiter:
 
     def check_or_raise(self, user_id: str) -> None:
         now = time.monotonic()
+        if len(self.events) > 5000:
+            cutoff = now - self.window_sec
+            stale = [k for k, dq in self.events.items() if not dq or dq[-1] < cutoff]
+            for k in stale:
+                self.events.pop(k, None)
         q = self.events[user_id]
         while q and q[0] < now - self.window_sec:
             q.popleft()
@@ -64,7 +69,7 @@ order_rate_limiter = UserRateLimiter(
 )
 portfolio_read_limiter = UserRateLimiter(
     window_sec=5.0,
-    max_requests=15,
+    max_requests=25,
 )
 
 

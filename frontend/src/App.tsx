@@ -7,17 +7,15 @@ import { apiFetch } from "./lib/gateway";
 import { useResolvedTheme } from "./lib/theme";
 import { useMarketSocket } from "./lib/useMarketSocket";
 import { AdminPortal } from "./pages/AdminPortal";
-import { SemiAdminPortal } from "./pages/SemiAdminPortal";
 import { TradingTerminal } from "./pages/TradingTerminal";
 import { useMarketStore } from "./store/useMarketStore";
 
-type AppRoute = "LOGIN" | "TERMINAL" | "SEMI_ADMIN" | "ADMIN";
+type AppRoute = "LOGIN" | "TERMINAL" | "ADMIN";
 
 export default function App() {
   const theme = useResolvedTheme();
   const [route, setRoute] = useState<AppRoute>(() => {
     if (window.location.pathname.startsWith("/admin")) return "ADMIN";
-    if (window.location.pathname.startsWith("/volunteer")) return "SEMI_ADMIN";
     return localStorage.getItem("genesis_token") ? "TERMINAL" : "LOGIN";
   });
   const [hydrating, setHydrating] = useState(route === "TERMINAL");
@@ -27,28 +25,20 @@ export default function App() {
   const sessionExpired = useMarketStore((s) => s.sessionExpired);
 
   const hasParticipantToken = Boolean(localStorage.getItem("genesis_token"));
-  // Keep one persistent /ws/market socket live across Participant & Volunteer views so Admin pause/resume applies instantly
-  useMarketSocket(hasParticipantToken && (route === "TERMINAL" || route === "SEMI_ADMIN"));
+  useMarketSocket(hasParticipantToken && route === "TERMINAL");
 
   useEffect(() => {
-    if ((route === "TERMINAL" || route === "SEMI_ADMIN") && sessionExpired) {
+    if (route === "TERMINAL" && sessionExpired) {
       setHydrating(false);
       setRoute("LOGIN");
     }
   }, [route, sessionExpired]);
 
-  // Instant no-refresh switch back to Normal Participant Trading Floor when Main Admin pauses Semi-Admin
   useEffect(() => {
-    if (route === "SEMI_ADMIN" && user && user.is_semi_admin === false) {
-      setRoute("TERMINAL");
-    }
-  }, [route, user]);
-
-  useEffect(() => {
-    if (route !== "TERMINAL" && route !== "SEMI_ADMIN") return;
+    if (route !== "TERMINAL") return;
     const token = localStorage.getItem("genesis_token");
     if (!token) {
-      if (route === "TERMINAL") setRoute("LOGIN");
+      setRoute("LOGIN");
       setHydrating(false);
       return;
     }
@@ -56,7 +46,7 @@ export default function App() {
       setHydrating(false);
       return;
     }
-    setHydrating(route === "TERMINAL");
+    setHydrating(true);
     let cancelled = false;
     let retryTimer: number | undefined;
 
@@ -71,7 +61,7 @@ export default function App() {
           if (cancelled) return;
           if (err?.status === 401 || err?.status === 403) {
             localStorage.removeItem("genesis_token");
-            if (route === "TERMINAL") setRoute("LOGIN");
+            setRoute("LOGIN");
             setHydrating(false);
             return;
           }
@@ -93,15 +83,9 @@ export default function App() {
         <AdminPortal
           onBackTerminal={() => setRoute(localStorage.getItem("genesis_token") ? "TERMINAL" : "LOGIN")}
         />
-      ) : route === "SEMI_ADMIN" ? (
-        <SemiAdminPortal
-          onOpenTerminal={() => setRoute(localStorage.getItem("genesis_token") ? "TERMINAL" : "LOGIN")}
-          onLogout={() => setRoute("LOGIN")}
-        />
       ) : route === "LOGIN" ? (
         <LoginGate
           onSuccess={() => setRoute("TERMINAL")}
-          onGoSemiAdmin={() => setRoute("SEMI_ADMIN")}
           onGoAdmin={() => setRoute("ADMIN")}
         />
       ) : hydrating ? (
@@ -127,7 +111,6 @@ export default function App() {
       ) : (
         <TradingTerminal
           onLogout={() => setRoute("LOGIN")}
-          onGoSemiAdmin={user?.is_semi_admin ? () => setRoute("SEMI_ADMIN") : undefined}
           onGoAdmin={() => setRoute("ADMIN")}
         />
       )}

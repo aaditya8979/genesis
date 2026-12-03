@@ -6,7 +6,6 @@ import {
   Download,
   Flame,
   HardDrive,
-  KeyRound,
   Lock,
   Moon,
   PauseCircle,
@@ -19,7 +18,6 @@ import {
   Sun,
   Unlock,
   Upload,
-  UserCheck,
   UserPlus,
   Users,
   Wallet,
@@ -117,17 +115,6 @@ export function AdminPortal({ onBackTerminal }: Props) {
   const [wsReconnectNonce, setWsReconnectNonce] = useState(0);
   const restoreFileRef = useRef<HTMLInputElement | null>(null);
 
-  // Semi-Admin Volunteer Management State
-  const [saEmail, setSaEmail] = useState("");
-  const [saRegNo, setSaRegNo] = useState("");
-  const [saName, setSaName] = useState("");
-  const [saBusy, setSaBusy] = useState(false);
-  const [latestSemiAdmin, setLatestSemiAdmin] = useState<{
-    email: string;
-    registration_no: string;
-    semi_admin_code: string;
-  } | null>(null);
-
   const fetchOverview = async () => {
     try {
       const data = await apiFetch<any>("/api/v1/admin/overview");
@@ -182,7 +169,6 @@ export function AdminPortal({ onBackTerminal }: Props) {
         try {
           const msg = JSON.parse(e.data);
           if (msg.event === "ADMIN_TELEMETRY") setOverview(msg.data);
-          else if (msg.event === "CHECKIN_QUEUE_UPDATE") fetchOverview();
         } catch {
           // ignore
         }
@@ -318,16 +304,16 @@ export function AdminPortal({ onBackTerminal }: Props) {
           login_code: res.login_code,
         },
       ]);
-      toast.success(`1-Time Code for ${res.registration_no}: ${res.login_code}`, { duration: 10000 });
+      toast.success(`Assigned 5-Char Code for ${res.registration_no}: ${res.login_code}`, { duration: 10000 });
       fetchOverview();
     } catch (err: any) {
-      toast.error(err?.message || "Failed to issue one-time code");
+      toast.error(err?.message || "Failed to issue access code");
     }
   };
 
   const handleSingleRealAdd = async (e: FormEvent) => {
     e.preventDefault();
-    if (!singleReg.trim() || !singleEmail.trim() || importBusy) return;
+    if (!singleReg.trim() || importBusy) return;
     setImportBusy(true);
     try {
       const res = await apiFetch<any>("/api/v1/admin/users/import-real", {
@@ -337,7 +323,7 @@ export function AdminPortal({ onBackTerminal }: Props) {
           participants: [
             {
               registration_no: singleReg.trim().toUpperCase(),
-              email: singleEmail.trim().toLowerCase(),
+              ...(singleEmail.trim() ? { email: singleEmail.trim().toLowerCase() } : {}),
               full_name: singleName.trim() || singleReg.trim().toUpperCase(),
             },
           ],
@@ -348,7 +334,7 @@ export function AdminPortal({ onBackTerminal }: Props) {
         mergeIssuedCodes(res.issued_codes);
         const c = res.issued_codes[0];
         setLatestIssuedCode({ registration_no: c.registration_no, code: c.login_code });
-        toast.success(`Saved ${c.registration_no} — 1-Time Code: ${c.login_code}`, { duration: 10000 });
+        toast.success(`Saved ${c.registration_no} — 5-Char Code: ${c.login_code}`, { duration: 10000 });
       } else {
         toast.success(`Saved REAL participant (${res.created} added, ${res.updated} updated — existing active code kept)`);
       }
@@ -370,22 +356,31 @@ export function AdminPortal({ onBackTerminal }: Props) {
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
-    const items: Array<{ registration_no: string; email: string; full_name: string }> = [];
+    const items: Array<{ registration_no: string; email?: string; full_name: string }> = [];
 
     for (const line of lines) {
       const parts = line.split(/[,\t;]+/).map((p) => p.trim());
       if (parts.length < 2) continue;
-      // Support either "REG,EMAIL,NAME" or "EMAIL,REG,NAME"
-      const isFirstEmail = parts[0].includes("@");
-      const email = isFirstEmail ? parts[0] : parts[1];
-      const regNo = isFirstEmail ? parts[1] : parts[0];
-      const fullName = parts[2] || regNo;
-      if (!email.includes("@") || regNo.length < 3) continue;
-      items.push({ registration_no: regNo.toUpperCase(), email: email.toLowerCase(), full_name: fullName });
+      // Support "REG,EMAIL,NAME", "EMAIL,REG,NAME", or "REG,FULL_NAME"
+      const hasEmail = parts[0].includes("@") || parts[1].includes("@");
+      if (hasEmail) {
+        const isFirstEmail = parts[0].includes("@");
+        const email = isFirstEmail ? parts[0] : parts[1];
+        const regNo = isFirstEmail ? parts[1] : parts[0];
+        const fullName = parts[2] || regNo;
+        if (regNo.length < 3) continue;
+        items.push({ registration_no: regNo.toUpperCase(), email: email.toLowerCase(), full_name: fullName });
+      } else {
+        const regLooksFirst = /\d/.test(parts[0]) && !/\d/.test(parts[1]);
+        const regNo = regLooksFirst ? parts[0] : parts[1];
+        const fullName = regLooksFirst ? parts[1] : parts[0];
+        if (regNo.length < 3) continue;
+        items.push({ registration_no: regNo.toUpperCase(), full_name: fullName || regNo.toUpperCase() });
+      }
     }
 
     if (items.length === 0) {
-      toast.error("Provide lines formatted as: REG_NO, email@vitbhopal.ac.in, Full Name");
+      toast.error("Provide lines formatted as: REG_NO, Full Name (or REG_NO, email, Full Name)");
       return;
     }
 
@@ -745,57 +740,6 @@ export function AdminPortal({ onBackTerminal }: Props) {
       fetchOverview();
     } catch (err: any) {
       toast.error(err?.message || "Market reset failed");
-    }
-  };
-
-  const handleAssignSemiAdmin = async (e: FormEvent) => {
-    e.preventDefault();
-    const cleanEmail = saEmail.trim().toLowerCase();
-    const cleanReg = saRegNo.trim().toUpperCase();
-    if (!cleanEmail.endsWith("@vitbhopal.ac.in")) {
-      toast.error("Volunteer email must end with @vitbhopal.ac.in");
-      return;
-    }
-    setSaBusy(true);
-    try {
-      const res = await apiFetch<any>("/api/v1/admin/semi-admin/assign", {
-        method: "POST",
-        body: JSON.stringify({
-          email: cleanEmail,
-          registration_no: cleanReg,
-          full_name: saName.trim() || undefined,
-        }),
-      });
-      setLatestSemiAdmin(res);
-      toast.success(`Assigned Semi-Admin to ${res.email} (Code: ${res.semi_admin_code})`);
-      setSaEmail("");
-      setSaRegNo("");
-      setSaName("");
-      fetchOverview();
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to assign Semi-Admin");
-    } finally {
-      setSaBusy(false);
-    }
-  };
-
-  const handleToggleSemiAdmin = async (regNo: string, active: boolean, regenerateCode = false) => {
-    try {
-      const res = await apiFetch<any>(`/api/v1/admin/semi-admin/${encodeURIComponent(regNo)}/toggle`, {
-        method: "POST",
-        body: JSON.stringify({ active, regenerate_code: regenerateCode }),
-      });
-      if (res.semi_admin_code && regenerateCode) {
-        setLatestSemiAdmin({ email: res.email, registration_no: regNo, semi_admin_code: res.semi_admin_code });
-      }
-      toast.success(
-        active
-          ? `Resumed Semi-Admin Desk for ${regNo}`
-          : `Paused Semi-Admin for ${regNo} — switched cleanly to Normal Participant`
-      );
-      fetchOverview();
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to update Semi-Admin state");
     }
   };
 
@@ -1395,175 +1339,6 @@ export function AdminPortal({ onBackTerminal }: Props) {
           </div>
         </section>
 
-        {/* Volunteer Semi-Admin Control & Live Student Verification Queue */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          <section className="bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-lg p-3.5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-[#2962FF] flex items-center gap-1.5">
-                <UserCheck className="w-3.5 h-3.5" /> Event Volunteers (Semi-Admin Control)
-              </h2>
-              <span className="text-[10px] font-mono text-[var(--tv-muted)]">
-                {(overview?.semi_admins || []).filter((s: any) => s.is_semi_admin).length} Active
-              </span>
-            </div>
-
-            <form onSubmit={handleAssignSemiAdmin} className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-              <input
-                type="email"
-                required
-                placeholder="volunteer@vitbhopal.ac.in"
-                value={saEmail}
-                onChange={(e) => setSaEmail(e.target.value)}
-                className="sm:col-span-2 px-2.5 py-1.5 rounded bg-[var(--tv-bg)] border border-[var(--tv-border)] text-[var(--tv-text)] focus:outline-none focus:border-[#2962FF]"
-              />
-              <input
-                type="text"
-                required
-                minLength={3}
-                placeholder="Reg No (e.g. 24BCE1001)"
-                value={saRegNo}
-                onChange={(e) => setSaRegNo(e.target.value.toUpperCase())}
-                className="px-2.5 py-1.5 rounded bg-[var(--tv-bg)] border border-[var(--tv-border)] font-mono uppercase text-[var(--tv-text)] focus:outline-none focus:border-[#2962FF]"
-              />
-              <input
-                type="text"
-                placeholder="Volunteer Name (Optional)"
-                value={saName}
-                onChange={(e) => setSaName(e.target.value)}
-                className="sm:col-span-2 px-2.5 py-1.5 rounded bg-[var(--tv-bg)] border border-[var(--tv-border)] text-[var(--tv-text)] focus:outline-none focus:border-[#2962FF]"
-              />
-              <button
-                type="submit"
-                disabled={saBusy}
-                className="px-3 py-1.5 rounded bg-[#2962FF] hover:bg-[#1E53E5] disabled:opacity-60 text-white font-semibold transition-colors"
-              >
-                {saBusy ? "Assigning..." : "Assign Semi-Admin"}
-              </button>
-            </form>
-
-            {latestSemiAdmin && (
-              <div className="p-2.5 rounded bg-[#2962FF]/10 border border-[#2962FF]/35 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div>
-                  <div className="text-[11px] font-semibold text-[#2962FF]">Special Volunteer Code Generated</div>
-                  <div className="text-[11px] text-[var(--tv-text)]">
-                    {latestSemiAdmin.email} ({latestSemiAdmin.registration_no})
-                  </div>
-                </div>
-                <span className="px-2.5 py-1 rounded bg-[var(--tv-bg)] border border-[#2962FF]/40 font-mono text-sm font-bold tracking-widest text-[#2962FF] select-all">
-                  {latestSemiAdmin.semi_admin_code}
-                </span>
-              </div>
-            )}
-
-            <div className="space-y-1.5 max-h-44 overflow-y-auto scroller pr-1">
-              {(overview?.semi_admins || []).length === 0 ? (
-                <div className="text-xs text-[var(--tv-muted)] py-3 text-center">
-                  No volunteers assigned yet. Assign any @vitbhopal.ac.in volunteer above.
-                </div>
-              ) : (
-                (overview?.semi_admins || []).map((sa: any) => (
-                  <div
-                    key={sa.user_id}
-                    className="p-2 rounded bg-[var(--tv-bg)] border border-[var(--tv-border)] flex flex-wrap items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[var(--tv-text)] flex items-center gap-1.5">
-                        <span className="font-mono">{sa.registration_no}</span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold ${
-                            sa.is_semi_admin
-                              ? "bg-[#089981]/15 text-[#089981]"
-                              : "bg-[#F59E0B]/15 text-[#F59E0B]"
-                          }`}
-                        >
-                          {sa.is_semi_admin ? "ACTIVE DESK" : "PAUSED · NORMAL"}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-[var(--tv-muted)] truncate">
-                        {sa.email}
-                        {sa.semi_admin_code ? ` · Code: ${sa.semi_admin_code}` : ""}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleSemiAdmin(sa.registration_no, !sa.is_semi_admin, false)}
-                        className={`px-2 py-1 rounded text-[11px] font-semibold ${
-                          sa.is_semi_admin
-                            ? "bg-[#F23645]/15 hover:bg-[#F23645]/25 text-[#F23645]"
-                            : "bg-[#089981]/15 hover:bg-[#089981]/25 text-[#089981]"
-                        }`}
-                      >
-                        {sa.is_semi_admin ? "Stop -> Normal" : "Resume Desk"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleSemiAdmin(sa.registration_no, true, true)}
-                        title="Generate fresh volunteer special code"
-                        className="px-2 py-1 rounded bg-[#2962FF]/15 hover:bg-[#2962FF]/25 text-[#2962FF] font-mono text-[10px] font-semibold"
-                      >
-                        New Code
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
-
-          <section className="bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-lg p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F59E0B] flex items-center gap-1.5">
-                <KeyRound className="w-3.5 h-3.5" /> Live Check-In Requests &amp; All Issued Codes
-              </h2>
-              <span className="px-2 py-0.5 rounded bg-[#F59E0B]/15 text-[#F59E0B] font-mono text-[10px] font-bold">
-                {(overview?.pending_requests || []).filter((r: any) => !r.has_active_code).length} Waiting
-              </span>
-            </div>
-
-            <div className="space-y-1.5 max-h-60 overflow-y-auto scroller pr-1">
-              {(overview?.pending_requests || []).length === 0 ? (
-                <div className="text-xs text-[var(--tv-muted)] py-6 text-center">
-                  No students waiting for verification or holding unredeemed check-in codes.
-                </div>
-              ) : (
-                (overview?.pending_requests || []).map((req: any) => (
-                  <div
-                    key={req.user_id}
-                    className="p-2 rounded bg-[var(--tv-bg)] border border-[var(--tv-border)] flex flex-wrap items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-mono font-bold text-[var(--tv-text)] flex items-center gap-1.5">
-                        <span>{req.registration_no}</span>
-                        {req.active_code ? (
-                          <span className="px-1.5 py-0.5 rounded bg-[#089981]/15 text-[#089981] font-mono text-[11px] tracking-widest select-all">
-                            CODE: {req.active_code}
-                          </span>
-                        ) : (
-                          <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/15 text-[#F59E0B] text-[10px]">
-                            WAITING
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-[var(--tv-muted)] truncate">
-                        {req.email}
-                        {req.issued_by ? ` · By ${req.issued_by}` : ""}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleIssueCode(req.registration_no)}
-                      className="px-2.5 py-1 rounded bg-[#2962FF]/15 hover:bg-[#2962FF]/25 border border-[#2962FF]/35 text-[#2962FF] font-semibold text-[11px]"
-                    >
-                      {req.has_active_code ? "Re-Issue" : "Issue Code"}
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
-        </div>
-
         {/* Separated Real Cohort Roster vs Dummy Simulation Bots + Tally Controls */}
         <section className="bg-[var(--tv-surface)] border border-[var(--tv-border)] rounded-lg overflow-hidden">
           <div className="px-3.5 py-2.5 border-b border-[var(--tv-border)] flex flex-wrap items-center justify-between gap-2">
@@ -1652,8 +1427,7 @@ export function AdminPortal({ onBackTerminal }: Props) {
                   />
                   <input
                     type="email"
-                    required
-                    placeholder="student@vitbhopal.ac.in"
+                    placeholder="student@vitbhopal.ac.in (optional)"
                     value={singleEmail}
                     onChange={(e) => setSingleEmail(e.target.value)}
                     className="px-2.5 py-1.5 rounded bg-[var(--tv-surface)] border border-[var(--tv-border)] text-[var(--tv-text)]"
@@ -1714,7 +1488,7 @@ export function AdminPortal({ onBackTerminal }: Props) {
                         onClick={downloadIssuedCodesCsv}
                         className="px-3 py-1 rounded bg-[#2962FF]/15 hover:bg-[#2962FF]/25 border border-[#2962FF]/35 text-[#2962FF] font-semibold flex items-center gap-1"
                       >
-                        <Download className="w-3.5 h-3.5" /> Download 1-Time Codes CSV ({issuedBatchCodes.length})
+                        <Download className="w-3.5 h-3.5" /> Download Assigned Codes CSV ({issuedBatchCodes.length})
                       </button>
                       <button
                         type="button"
@@ -1730,7 +1504,7 @@ export function AdminPortal({ onBackTerminal }: Props) {
               {issuedBatchCodes.length > 0 && (
                 <div className="lg:col-span-2 p-2.5 rounded bg-[var(--tv-surface)] border border-[#089981]/30 space-y-1">
                   <div className="text-[11px] font-semibold text-[#089981]">
-                    Latest Issued Single-Use Login Codes (distribute at check-in; stored hashed only):
+                    Latest Assigned Permanent 5-Character Codes:
                   </div>
                   <div className="flex flex-wrap gap-2 max-h-24 overflow-y-auto scroller font-mono text-[11px]">
                     {issuedBatchCodes.map((c) => (
@@ -1792,16 +1566,11 @@ export function AdminPortal({ onBackTerminal }: Props) {
                         <td className="py-2 px-3">
                           <div className="font-medium text-[var(--tv-text)] flex items-center gap-1.5">
                             <span>{p.full_name || p.registration_no}</span>
-                            {p.is_semi_admin && (
-                              <span className="px-1.5 py-0.5 rounded bg-[#2962FF]/15 text-[#2962FF] font-mono text-[9px] font-bold">
-                                VOLUNTEER
-                              </span>
-                            )}
                           </div>
                           <div className="text-[11px] text-[var(--tv-muted)]">{p.email}</div>
                           {p.active_code && (
-                            <div className="text-[10px] font-mono text-[#089981] mt-0.5">
-                              Code: <strong>{p.active_code}</strong> ({p.issued_by || "Admin"})
+                            <div className="text-[10px] font-mono text-[#089981] mt-0.5 select-all">
+                              Code: <strong>{p.active_code}</strong>
                             </div>
                           )}
                         </td>
@@ -1832,7 +1601,7 @@ export function AdminPortal({ onBackTerminal }: Props) {
                             <button
                               type="button"
                               onClick={() => handleIssueCode(p.registration_no)}
-                              title="Issue new one-time login code"
+                              title="Generate new 5-character permanent access code"
                               className="px-2 py-0.5 rounded bg-[#2962FF]/15 hover:bg-[#2962FF]/25 text-[#2962FF] font-mono text-[10px] font-semibold"
                             >
                               Code

@@ -22,8 +22,22 @@ bearer_scheme = HTTPBearer(auto_error=False)
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
-def generate_one_time_code(length: int = 6) -> str:
+def generate_one_time_code(length: int = 5) -> str:
+    """Generate an unambiguous 5-character alphanumeric participant access code."""
     return "".join(secrets.choice(_CODE_ALPHABET) for _ in range(length))
+
+
+def is_default_access_code(code: str, configured_csv: str | None) -> bool:
+    """Constant-time check whether a submitted code matches any configured reusable default code."""
+    candidate = (code or "").strip().upper()
+    if len(candidate) < 4 or not configured_csv:
+        return False
+    matched = False
+    for raw in configured_csv.split(","):
+        token = raw.strip().upper()
+        if len(token) >= 4 and hmac.compare_digest(candidate, token):
+            matched = True
+    return matched
 
 
 def hash_login_code(code: str) -> str:
@@ -79,7 +93,7 @@ def decrypt_code(token: str | None) -> str | None:
 
 
 class FailedAttemptLimiter:
-    """Sliding-window brute-force limiter with optional global circuit breaker."""
+    """Sliding-window brute-force limiter with optional global circuit breaker and bounded key table."""
 
     def __init__(self, window_sec: float, max_failures: int, global_max_failures: int | None = None):
         self.window_sec = window_sec
@@ -93,8 +107,17 @@ class FailedAttemptLimiter:
         while q and q[0] < cutoff:
             q.popleft()
 
+    def _gc_if_needed(self, now: float) -> None:
+        if len(self._failures) <= 8000:
+            return
+        cutoff = now - self.window_sec
+        stale = [k for k, dq in self._failures.items() if not dq or dq[-1] < cutoff]
+        for k in stale:
+            self._failures.pop(k, None)
+
     def check_or_raise(self, key: str) -> None:
         now = time.monotonic()
+        self._gc_if_needed(now)
         if self.global_max_failures is not None:
             self._prune(self._global_failures, now)
             if len(self._global_failures) >= self.global_max_failures:
@@ -112,6 +135,7 @@ class FailedAttemptLimiter:
 
     def record_failure(self, key: str) -> None:
         now = time.monotonic()
+        self._gc_if_needed(now)
         q = self._failures[key]
         self._prune(q, now)
         q.append(now)
@@ -128,13 +152,10 @@ class FailedAttemptLimiter:
 
 
 admin_auth_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=5, global_max_failures=None)
-semi_admin_code_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=10)
-request_code_ip_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=200)
-request_code_create_limiter = FailedAttemptLimiter(window_sec=60.0, max_failures=120, global_max_failures=None)
-request_code_reg_limiter = FailedAttemptLimiter(window_sec=60.0, max_failures=4, global_max_failures=None)
-student_code_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=15)
-student_ip_reg_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=5)
-student_ip_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=25)
+student_code_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=12)
+student_ip_reg_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=8)
+# Campus Wi-Fi NAT-safe threshold: protects against single-IP distributed spray without locking out auditorium students
+student_ip_limiter = FailedAttemptLimiter(window_sec=300.0, max_failures=1500)
 
 
 def _is_trusted_proxy_ip(host: str) -> bool:
@@ -212,18 +233,6 @@ async def get_current_user(
     user = res.scalar_one_or_none()
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
-    return user
-
-
-async def verify_semi_admin(
-    user: User = Depends(get_current_user),
-) -> User:
-    """Require an active DB-backed volunteer semi-admin account (revoked instantly when paused by Main Admin)."""
-    if not bool(getattr(user, "is_semi_admin", False)) or user.role != "PARTICIPANT" or user.is_frozen:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Volunteer semi-admin access is inactive or paused by Main Admin.",
-        )
     return user
 
 

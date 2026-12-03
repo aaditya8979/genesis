@@ -130,7 +130,7 @@ async def test_preregistered_list_one_time_code_and_dummy_block():
         })
         assert bad_email.status_code == 401
 
-        # Correct pre-registered email + reg + 1-time code succeeds
+        # Code is permanent & reusable for that participant (even across multiple logins)
         res = await ac.post("/api/v1/auth/login", json={
             "email": "aaditya@vitbhopal.ac.in",
             "registration_no": "25BCE10001",
@@ -139,21 +139,30 @@ async def test_preregistered_list_one_time_code_and_dummy_block():
         assert res.status_code == 200
         data = res.json()
         assert data["user"]["registration_no"] == "25BCE10001"
+        assert len(code) == 5
         assert data["portfolio"]["cash_balance"] == 25000.0
         token = data["access_token"]
 
-        # Replaying the exact same single-use code is rejected
-        replay = await ac.post("/api/v1/auth/login", json={
+        # Reusing the exact same permanent 5-char assigned code succeeds every time
+        reuse_ok = await ac.post("/api/v1/auth/login", json={
             "email": "aaditya@vitbhopal.ac.in",
             "registration_no": "25BCE10001",
             "login_code": code,
         })
-        assert replay.status_code == 401
+        assert reuse_ok.status_code == 200
+        assert reuse_ok.json()["user"]["id"] == data["user"]["id"]
 
-        # Admin issues fresh code -> student can re-login cleanly
+        # Admin can rotate/issue a new 5-char permanent code -> new code works cleanly while old code is invalidated
         reissue = await ac.post("/api/v1/admin/user/25BCE10001/issue-code", headers=admin_headers)
         assert reissue.status_code == 200
         new_code = reissue.json()["login_code"]
+        assert len(new_code) == 5
+        old_rejected = await ac.post("/api/v1/auth/login", json={
+            "email": "aaditya@vitbhopal.ac.in",
+            "registration_no": "25BCE10001",
+            "login_code": code,
+        })
+        assert old_rejected.status_code == 401
         res2 = await ac.post("/api/v1/auth/login", json={
             "email": "aaditya@vitbhopal.ac.in",
             "registration_no": "25BCE10001",
@@ -690,12 +699,13 @@ async def test_concurrent_same_stock_orders_concurrent_code_login_and_auth_locko
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         admin_headers = {"X-Admin-Secret": ADMIN_TEST_KEY}
 
-        # Pre-register 1 student and issue 1 single-use code -> 5 simultaneous logins only admit ONE!
+        # Pre-register 1 student and issue 1 permanent 5-char code -> 5 simultaneous logins all succeed cleanly!
         imp_single = await ac.post("/api/v1/admin/users/import-real", headers=admin_headers, json={
             "participants": [{"email": "race.login@vitbhopal.ac.in", "registration_no": "25BCE20001"}],
         })
         assert imp_single.status_code == 200
         single_code = imp_single.json()["issued_codes"][0]["login_code"]
+        assert len(single_code) == 5
 
         race_logins = await asyncio.gather(*[
             ac.post("/api/v1/auth/login", json={
@@ -705,19 +715,18 @@ async def test_concurrent_same_stock_orders_concurrent_code_login_and_auth_locko
             })
             for _ in range(5)
         ])
-        assert [r.status_code for r in race_logins].count(200) == 1
-        assert [r.status_code for r in race_logins].count(401) == 4
+        assert all(r.status_code == 200 for r in race_logins)
 
-        # Blocker 6: Attacker guessing 5 wrong codes from one IP gets 429 on that IP, real phone on another IP works
+        # Blocker 6: Attacker guessing 8+ wrong codes from one IP+reg gets 429 on that IP+reg, real phone on another IP works
         imp_victim = await ac.post("/api/v1/admin/users/import-real", headers=admin_headers, json={
             "participants": [{"email": "victim@vitbhopal.ac.in", "registration_no": "25BCE20002"}],
         })
         victim_code = imp_victim.json()["issued_codes"][0]["login_code"]
-        for _ in range(6):
+        for _ in range(9):
             bad = await ac.post(
                 "/api/v1/auth/login",
                 headers={"X-Real-IP": "203.0.113.10"},
-                json={"email": "victim@vitbhopal.ac.in", "registration_no": "25BCE20002", "login_code": "BAD999"},
+                json={"email": "victim@vitbhopal.ac.in", "registration_no": "25BCE20002", "login_code": "BAD99"},
             )
         assert bad.status_code == 429
         victim_ok = await ac.post(
@@ -726,6 +735,22 @@ async def test_concurrent_same_stock_orders_concurrent_code_login_and_auth_locko
             json={"email": "victim@vitbhopal.ac.in", "registration_no": "25BCE20002", "login_code": victim_code},
         )
         assert victim_ok.status_code == 200
+
+        # Campus NAT resilience: 40 distinct students mistyping behind 1 shared campus NAT IP never lock out student #41!
+        shared_nat = {"X-Real-IP": "103.55.120.2"}
+        for idx in range(40):
+            nat_bad = await ac.post(
+                "/api/v1/auth/login",
+                headers=shared_nat,
+                json={"email": f"nat{idx}@vitbhopal.ac.in", "registration_no": f"25NAT{idx:04d}", "login_code": "BAD11"},
+            )
+            assert nat_bad.status_code in (401, 403)
+        nat_ok = await ac.post(
+            "/api/v1/auth/login",
+            headers=shared_nat,
+            json={"email": "victim@vitbhopal.ac.in", "registration_no": "25BCE20002", "login_code": victim_code},
+        )
+        assert nat_ok.status_code == 200
 
         # Blocker 5: After 5 wrong admin guesses trigger 429, correct admin key STILL succeeds
         for i in range(6):
@@ -1035,148 +1060,109 @@ async def test_open_test_access_code_and_full_market_reset(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_semi_admin_workflow_and_vitb_verification_queue():
-    """Verify @vitbhopal.ac.in verification request queue, Volunteer Semi-Admin check-in, and live pause/resume."""
+async def test_permanent_excel_codes_5_default_codes_and_semi_admin_removed(monkeypatch):
+    """Verify permanent 5-char codes (with pending email binding), 5 universal default codes, and complete semi-admin removal."""
+    import app.config as cfg_mod
+    import app.main as main_mod
+
     transport = ASGITransport(app=app)
     admin_headers = {"X-Admin-Secret": ADMIN_TEST_KEY}
+    five_defaults = "DEF01,DEF02,DEF03,DEF04,DEF05"
+    monkeypatch.setattr(main_mod.settings, "DEFAULT_ACCESS_CODES", five_defaults)
+    monkeypatch.setattr(cfg_mod.get_settings(), "DEFAULT_ACCESS_CODES", five_defaults)
 
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        # 1. Non-@vitbhopal.ac.in email rejected cleanly when requesting verification code
-        bad_email = await ac.post("/api/v1/auth/request-code", json={
-            "email": "outsider@gmail.com",
-            "registration_no": "25BCE77701",
-            "full_name": "Outsider",
-        })
-        assert bad_email.status_code == 422
+        # 1. Removed semi-admin & self-request endpoints return 404
+        assert (await ac.post("/api/v1/auth/request-code", json={"email": "a@vitbhopal.ac.in", "registration_no": "25BCE77701"})).status_code == 404
+        assert (await ac.post("/api/v1/auth/semi-admin-login", json={"email": "a@vitbhopal.ac.in", "volunteer_code": "ABCD1234"})).status_code == 404
+        assert (await ac.get("/api/v1/semi-admin/queue")).status_code == 404
+        assert (await ac.post("/api/v1/semi-admin/issue-code", json={})).status_code == 404
+        assert (await ac.post("/api/v1/admin/semi-admin/assign", headers=admin_headers, json={})).status_code == 404
 
-        # 2. Official @vitbhopal.ac.in attendee enters verification request queue cleanly
-        req = await ac.post("/api/v1/auth/request-code", json={
+        # 2. Spreadsheet import without emails seeds @pending.genesis2026.in + exact custom 5-char code
+        imp = await ac.post("/api/v1/admin/users/import-real", headers=admin_headers, json={
+            "participants": [{"registration_no": "25BCE77701", "full_name": "Anya Sharma", "login_code": "K7M9P"}],
+        })
+        assert imp.status_code == 200, imp.text
+        assert imp.json()["issued_codes"][0]["login_code"] == "K7M9P"
+
+        # Wrong code does NOT claim/bind email
+        bad_try = await ac.post("/api/v1/auth/login", json={
             "email": "anya.sharma2025@vitbhopal.ac.in",
             "registration_no": "25BCE77701",
-            "full_name": "Anya Sharma",
+            "login_code": "WRONG",
         })
-        assert req.status_code == 200, req.text
-        assert req.json()["status"] == "REQUESTED"
+        assert bad_try.status_code == 401
 
-        # 3. Student still cannot enter trading floor without a volunteer/admin-issued code
-        early_login = await ac.post("/api/v1/auth/login", json={
-            "email": "anya.sharma2025@vitbhopal.ac.in",
-            "registration_no": "25BCE77701",
-            "login_code": "WRONG1",
-        })
-        assert early_login.status_code == 401
-
-        # 4. Main Admin assigns a volunteer Semi-Admin + generates special code
-        assign_res = await ac.post("/api/v1/admin/semi-admin/assign", headers=admin_headers, json={
-            "email": "volunteer1@vitbhopal.ac.in",
-            "registration_no": "24BCE9901",
-            "full_name": "Volunteer One",
-        })
-        assert assign_res.status_code == 200, assign_res.text
-        sa_code = assign_res.json()["semi_admin_code"]
-
-        # 5. Volunteer signs in with their special code and opens Volunteer Queue (but is blocked from Main Admin)
-        sa_login = await ac.post("/api/v1/auth/semi-admin-login", json={
-            "email": "volunteer1@vitbhopal.ac.in",
-            "volunteer_code": sa_code,
-        })
-        assert sa_login.status_code == 200, sa_login.text
-        assert sa_login.json()["user"]["is_semi_admin"] is True
-        sa_headers = {"Authorization": f"Bearer {sa_login.json()['access_token']}"}
-
-        # Semi-admin is blocked from Main Admin privileges
-        assert (await ac.get("/api/v1/admin/overview", headers=sa_headers)).status_code == 403
-        assert (await ac.post("/api/v1/admin/market/reset-prices", headers=sa_headers)).status_code == 403
-
-        q_res = await ac.get("/api/v1/semi-admin/queue", headers=sa_headers)
-        assert q_res.status_code == 200
-        regs_in_queue = {item["registration_no"] for item in q_res.json()["queue"]}
-        assert "25BCE77701" in regs_in_queue
-
-        # 6. Volunteer approves waiting attendee & issues unique 1-time code
-        issue_res = await ac.post("/api/v1/semi-admin/issue-code", headers=sa_headers, json={
-            "email": "anya.sharma2025@vitbhopal.ac.in",
-            "registration_no": "25BCE77701",
-            "full_name": "Anya Sharma",
-        })
-        assert issue_res.status_code == 200, issue_res.text
-        stud_code = issue_res.json()["login_code"]
-        assert issue_res.json()["issued_by"] == "volunteer1@vitbhopal.ac.in"
-
-        # 7. Main Admin sees EVERY active code + who issued it inside Admin Overview
-        ov = (await ac.get("/api/v1/admin/overview", headers=admin_headers)).json()
-        pending_map = {p["registration_no"]: p for p in ov["pending_requests"]}
-        assert pending_map["25BCE77701"]["active_code"] == stud_code
-        assert pending_map["25BCE77701"]["issued_by"] == "volunteer1@vitbhopal.ac.in"
-        sa_list = {s["registration_no"]: s for s in ov["semi_admins"]}
-        assert sa_list["24BCE9901"]["is_semi_admin"] is True
-        assert sa_list["24BCE9901"]["semi_admin_code"] == sa_code
-
-        # 8. Student signs in cleanly with Volunteer-issued code (and code burns on 1st use)
+        # First valid login binds her real @vitbhopal.ac.in email & succeeds cleanly
         st_login = await ac.post("/api/v1/auth/login", json={
             "email": "anya.sharma2025@vitbhopal.ac.in",
             "registration_no": "25BCE77701",
-            "login_code": stud_code,
+            "login_code": "K7M9P",
         })
         assert st_login.status_code == 200, st_login.text
-        st_replay = await ac.post("/api/v1/auth/login", json={
+        assert st_login.json()["user"]["email"] == "anya.sharma2025@vitbhopal.ac.in"
+        assert "is_semi_admin" not in st_login.json()["user"]
+
+        # Subsequent login with a different email for same reg_no is blocked (401), while real email + code works all time
+        hijack = await ac.post("/api/v1/auth/login", json={
+            "email": "other@vitbhopal.ac.in",
+            "registration_no": "25BCE77701",
+            "login_code": "K7M9P",
+        })
+        assert hijack.status_code == 401
+
+        # 3. All 5 default universal codes work repeatedly for both existing participants & walk-ins!
+        for dcode in five_defaults.split(","):
+            existing_via_default = await ac.post("/api/v1/auth/login", json={
+                "email": "anya.sharma2025@vitbhopal.ac.in",
+                "registration_no": "25BCE77701",
+                "login_code": dcode,
+            })
+            assert existing_via_default.status_code == 200, existing_via_default.text
+
+        # Existing participant's own personal 5-char code K7M9P ALSO still works after using default codes!
+        still_works = await ac.post("/api/v1/auth/login", json={
             "email": "anya.sharma2025@vitbhopal.ac.in",
             "registration_no": "25BCE77701",
-            "login_code": stud_code,
+            "login_code": "K7M9P",
         })
-        assert st_replay.status_code == 401
+        assert still_works.status_code == 200
 
-        # 9. Main Admin pauses Volunteer -> immediate 403 on Volunteer Desk, normal participant trading stays 200!
-        pause_res = await ac.post(
-            "/api/v1/admin/semi-admin/24BCE9901/toggle",
-            headers=admin_headers,
-            json={"active": False},
-        )
-        assert pause_res.status_code == 200
-        assert pause_res.json()["is_semi_admin"] is False
-        assert (await ac.get("/api/v1/semi-admin/queue", headers=sa_headers)).status_code == 403
-        assert (await ac.post("/api/v1/auth/semi-admin-login", json={
-            "email": "volunteer1@vitbhopal.ac.in",
-            "volunteer_code": sa_code,
-        })).status_code == 403
-        pf_paused = await ac.get("/api/v1/portfolio/me", headers=sa_headers)
-        assert pf_paused.status_code == 200
-        assert pf_paused.json()["is_semi_admin"] is False
-
-        # Volunteer still operates normally as a Participant on the Trading Floor!
-        sa_trade = await ac.post("/api/v1/trade/order", headers=sa_headers, json={
-            "symbol": "TMND",
-            "action": "BUY",
-            "quantity": 1,
-            "client_order_id": "sa-normal-trade-1",
+        # New attendee holding one of the 5 default codes gets admitted & keeps reusable access
+        walkin = await ac.post("/api/v1/auth/login", json={
+            "email": "walkin@vitbhopal.ac.in",
+            "registration_no": "25BCE77799",
+            "login_code": "DEF03",
+            "full_name": "Walkin Trader",
         })
-        assert sa_trade.status_code == 200, sa_trade.text
+        assert walkin.status_code == 200, walkin.text
+        walkin_again = await ac.post("/api/v1/auth/login", json={
+            "email": "walkin@vitbhopal.ac.in",
+            "registration_no": "25BCE77799",
+            "login_code": "DEF05",
+        })
+        assert walkin_again.status_code == 200
 
-        # 10. Main Admin resumes Volunteer -> immediate restoration without re-login!
-        resume_res = await ac.post(
-            "/api/v1/admin/semi-admin/24BCE9901/toggle",
-            headers=admin_headers,
-            json={"active": True},
-        )
-        assert resume_res.status_code == 200
-        assert resume_res.json()["is_semi_admin"] is True
-        assert (await ac.get("/api/v1/semi-admin/queue", headers=sa_headers)).status_code == 200
-        assert (await ac.get("/api/v1/portfolio/me", headers=sa_headers)).json()["is_semi_admin"] is True
+        # Admin overview omits removed semi_admins & pending_requests
+        ov = (await ac.get("/api/v1/admin/overview", headers=admin_headers)).json()
+        assert "semi_admins" not in ov
+        assert "pending_requests" not in ov
 
 
 @pytest.mark.asyncio
 async def test_returning_participant_logout_relogin_and_admin_delete():
-    """Verify signed-out participants can log straight back in cleanly, returning testers re-request codes, and admin can delete junk accounts."""
+    """Verify signed-out participants log straight back in permanently, and admin can delete junk accounts."""
     transport = ASGITransport(app=app)
     admin_headers = {"X-Admin-Secret": ADMIN_TEST_KEY}
 
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        # 1. Pre-existing test user logs in with issued code
         imp = await ac.post("/api/v1/admin/users/import-real", headers=admin_headers, json={
             "participants": [{"email": "rejoin.user@vitbhopal.ac.in", "registration_no": "25BCE66601"}],
         })
         assert imp.status_code == 200
         code = imp.json()["issued_codes"][0]["login_code"]
+        assert len(code) == 5
 
         l1 = await ac.post("/api/v1/auth/login", json={
             "email": "rejoin.user@vitbhopal.ac.in",
@@ -1186,7 +1172,6 @@ async def test_returning_participant_logout_relogin_and_admin_delete():
         assert l1.status_code == 200
         tok1 = l1.json()["access_token"]
 
-        # Place a trade before logging out
         t1 = await ac.post(
             "/api/v1/trade/order",
             headers={"Authorization": f"Bearer {tok1}"},
@@ -1194,11 +1179,10 @@ async def test_returning_participant_logout_relogin_and_admin_delete():
         )
         assert t1.status_code == 200
 
-        # 2. User clicks Sign Out -> explicit /auth/logout restores their verified pass seamlessly
         lo = await ac.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {tok1}"})
         assert lo.status_code == 200
 
-        # Same user signs right back in with the exact same code and keeps their exact holdings!
+        # Same user signs right back in with the exact same permanent code and keeps their exact holdings!
         l2 = await ac.post("/api/v1/auth/login", json={
             "email": "rejoin.user@vitbhopal.ac.in",
             "registration_no": "25BCE66601",
@@ -1207,27 +1191,20 @@ async def test_returning_participant_logout_relogin_and_admin_delete():
         assert l2.status_code == 200, l2.text
         assert len(l2.json()["portfolio"]["holdings"]) == 1
 
-        # 3. Returning tested user without /logout can also call request-code anytime without 'already registered' error
-        req_again = await ac.post("/api/v1/auth/request-code", json={
-            "email": "rejoin.user@vitbhopal.ac.in",
-            "registration_no": "25BCE66601",
-        })
-        assert req_again.status_code == 200, req_again.text
-        assert req_again.json()["status"] == "REQUESTED"
-
-        # 4. Admin can remove a junk test account so that reg_no can register cleanly under official email
+        # Admin can remove a junk test account -> old login no longer works cleanly
         del_res = await ac.delete("/api/v1/admin/user/25BCE66601", headers=admin_headers)
         assert del_res.status_code == 200
-        fresh_req = await ac.post("/api/v1/auth/request-code", json={
-            "email": "new.official@vitbhopal.ac.in",
+        after_del = await ac.post("/api/v1/auth/login", json={
+            "email": "rejoin.user@vitbhopal.ac.in",
             "registration_no": "25BCE66601",
+            "login_code": code,
         })
-        assert fresh_req.status_code == 200
+        assert after_del.status_code == 403
 
 
 @pytest.mark.asyncio
 async def test_anti_script_abuse_and_socket_flood_gates(monkeypatch):
-    """Verify per-reg request-code throttling, per-user DB read limits, and unauth WS queue caps."""
+    """Verify per-reg login brute-force throttling, per-user DB read limits, and unauth WS queue caps."""
     import app.main as main_mod
     from starlette.testclient import TestClient
 
@@ -1235,21 +1212,23 @@ async def test_anti_script_abuse_and_socket_flood_gates(monkeypatch):
     admin_headers = {"X-Admin-Secret": ADMIN_TEST_KEY}
 
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        # 1. Repeated /auth/request-code calls on same registration_no hit 429 cleanly
-        statuses = []
-        for _ in range(6):
-            r = await ac.post("/api/v1/auth/request-code", json={
-                "email": "flood.check25@vitbhopal.ac.in",
-                "registration_no": "25BCE88801",
-            })
-            statuses.append(r.status_code)
-        assert 429 in statuses, f"Expected 429 on request-code flood: {statuses}"
-
-        # 2. Per-user DB read throttling blocks rapid /portfolio/me & /bootstrap spam
         imp = await ac.post("/api/v1/admin/users/import-real", headers=admin_headers, json={
             "participants": [{"email": "spam.read@vitbhopal.ac.in", "registration_no": "25BCE88802"}],
         })
         code = imp.json()["issued_codes"][0]["login_code"]
+
+        # 1. Per-(ip, reg_no) brute-force throttling blocks repeated failed login guesses (429)
+        statuses = []
+        for i in range(10):
+            r = await ac.post(
+                "/api/v1/auth/login",
+                headers={"X-Real-IP": "203.0.113.77"},
+                json={"email": "spam.read@vitbhopal.ac.in", "registration_no": "25BCE88802", "login_code": f"BAD{i:02d}"},
+            )
+            statuses.append(r.status_code)
+        assert 429 in statuses, f"Expected 429 on failed login brute-force: {statuses}"
+
+        # 2. Per-user DB read throttling blocks rapid /portfolio/me & /bootstrap spam (>25 per 5s)
         lg = await ac.post("/api/v1/auth/login", json={
             "email": "spam.read@vitbhopal.ac.in",
             "registration_no": "25BCE88802",
@@ -1260,7 +1239,7 @@ async def test_anti_script_abuse_and_socket_flood_gates(monkeypatch):
 
         read_codes = [
             (await ac.get("/api/v1/portfolio/me", headers=hdr)).status_code
-            for _ in range(20)
+            for _ in range(28)
         ]
         assert 429 in read_codes, f"Expected 429 on rapid DB read burst: {read_codes}"
 

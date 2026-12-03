@@ -40,7 +40,6 @@ import { PortfolioView } from "./PortfolioView";
 
 interface Props {
   onLogout: () => void;
-  onGoSemiAdmin?: () => void;
   onGoAdmin: () => void;
 }
 
@@ -73,7 +72,7 @@ function getDefaultSidebarWidth(containerWidth: number): number {
   return clampSidebarWidth(available * DEFAULT_SIDEBAR_RATIO, containerWidth);
 }
 
-export function TradingTerminal({ onLogout, onGoSemiAdmin, onGoAdmin }: Props) {
+export function TradingTerminal({ onLogout, onGoAdmin }: Props) {
   const theme = useResolvedTheme();
 
   const [subView, setSubView] = useState<"FLOOR" | "PORTFOLIO">("FLOOR");
@@ -438,17 +437,6 @@ export function TradingTerminal({ onLogout, onGoSemiAdmin, onGoAdmin }: Props) {
               )}
             </button>
 
-            {onGoSemiAdmin && (
-              <button
-                type="button"
-                onClick={onGoSemiAdmin}
-                title="Open Volunteer Check-In Desk"
-                className="px-2 py-0.5 rounded-md bg-[var(--tv-yellow-tint)] hover:bg-[#FFC400]/22 border border-[var(--tv-yellow-border)] text-[var(--tv-yellow-warm)] text-[10px] sm:text-xs font-semibold transition-colors"
-              >
-                Volunteer Desk
-              </button>
-            )}
-
             <button
               type="button"
               onClick={onGoAdmin}
@@ -464,7 +452,7 @@ export function TradingTerminal({ onLogout, onGoSemiAdmin, onGoAdmin }: Props) {
               onClick={() => {
                 void apiFetch("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
                 resetSession();
-                toast.info("Signed out cleanly. You can sign back in with your check-in code or request a fresh one.");
+                toast.info("Signed out cleanly. You can sign back in with your assigned access code.");
                 onLogout();
               }}
               title="Sign Out"

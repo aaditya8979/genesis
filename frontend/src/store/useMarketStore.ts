@@ -47,7 +47,6 @@ interface MarketStoreState {
   chartCommandNonce: number;
   chartCommand: "FIT" | "ZOOM_IN" | "ZOOM_OUT" | "RANGE_10M" | "RANGE_30M" | "RANGE_ALL" | null;
   marketResetNonce: number;
-  checkinQueueNonce: number;
   lastCandleGapSinceTs: number | null;
   gapBackfillNonce: number;
 
@@ -69,8 +68,6 @@ interface MarketStoreState {
   mergeBackfillCandles: (candlesBySymbol: Record<string, CandleBar[]>) => void;
   applyPortfolioUpdate: (portfolio: Portfolio, tx?: TransactionItem) => void;
   setFrozenStatus: (isFrozen: boolean) => void;
-  setSemiAdminStatus: (isSemiAdmin: boolean) => void;
-  bumpCheckinQueue: () => void;
   resetSession: (expired?: boolean) => void;
 }
 
@@ -378,12 +375,6 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
 
   setFrozenStatus: (isFrozen) =>
     set((s) => (s.user ? { user: { ...s.user, is_frozen: isFrozen } } : {})),
-
-  setSemiAdminStatus: (isSemiAdmin) =>
-    set((s) => (s.user ? { user: { ...s.user, is_semi_admin: isSemiAdmin } } : {})),
-
-  bumpCheckinQueue: () =>
-    set((s) => ({ checkinQueueNonce: s.checkinQueueNonce + 1 })),
 
   resetSession: (expired = false) => {
     localStorage.removeItem("genesis_token");

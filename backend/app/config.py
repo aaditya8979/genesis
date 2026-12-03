@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     DUMMY_DEFAULT_ACCESS_CODE: str = "DUMMY26"
     # Temporary reusable open access code shown on LoginGate (keep "" in production so students request check-in codes)
     OPEN_TEST_ACCESS_CODE: str = ""
+    # Comma-separated list of 5 reusable universal 5-char access codes (stored in .env, never exposed publicly)
+    DEFAULT_ACCESS_CODES: str = ""
 
     class Config:
         env_file = ".env"
