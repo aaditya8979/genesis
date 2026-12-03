@@ -6,6 +6,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import time
 from fastapi import HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -154,6 +155,8 @@ async def execute_trade(
         raise HTTPException(status_code=400, detail=f"Quantity must be between 1 and {settings.MAX_SHARES_PER_STOCK}.")
     if symbol not in market_engine.stocks:
         raise HTTPException(status_code=404, detail=f"Ticker {symbol} not listed.")
+    if settings.STANDBY_MODE:
+        raise HTTPException(status_code=503, detail="Standby replica active; trading routed to Primary.")
     if market_engine.is_restoring or not market_engine.is_market_open:
         raise HTTPException(status_code=503, detail="Market is temporarily paused by Admin.")
     if user.is_frozen:
@@ -429,7 +432,32 @@ async def _execute_trade_locked(
         realized_pnl=realized_pnl,
     )
     db.add(tx)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        replay_res = await db.execute(
+            select(Transaction).where(
+                Transaction.user_id == user.id,
+                Transaction.client_order_id == client_order_id,
+            )
+        )
+        replay_tx = replay_res.scalar_one_or_none()
+        if replay_tx is not None:
+            portfolio = await compute_user_portfolio(db, user.id)
+            return {
+                "status": "FILLED",
+                "idempotent_replay": True,
+                "transaction_id": replay_tx.id,
+                "symbol": replay_tx.symbol,
+                "action": replay_tx.action,
+                "quantity": replay_tx.quantity,
+                "execution_price": float(replay_tx.execution_price),
+                "total_amount": float(replay_tx.total_amount),
+                "realized_pnl": float(replay_tx.realized_pnl),
+                "portfolio": portfolio,
+            }
+        raise HTTPException(status_code=409, detail="Order conflicted concurrently; please retry.")
     bump_ledger_version()
 
     # Apply AMM price impact in RAM immediately after atomic DB commit succeeds.

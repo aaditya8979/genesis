@@ -46,7 +46,11 @@ class WebSocketManager:
     ) -> None:
         await websocket.accept()
         if initial_payload_text is not None:
-            await websocket.send_text(initial_payload_text)
+            try:
+                await asyncio.wait_for(websocket.send_text(initial_payload_text), timeout=5.0)
+            except Exception:
+                await _close_quietly(websocket, code=1001, reason="Initial snapshot delivery failed")
+                raise
         self.market_sockets[websocket] = user_id
         if exp_ts is not None:
             self.market_socket_exp[websocket] = exp_ts

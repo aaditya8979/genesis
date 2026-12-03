@@ -31,6 +31,8 @@ logger = logging.getLogger("genesis.backup")
 _backup_trigger_event = asyncio.Event()
 _force_checkpoint_flag = False
 _last_checkpoint_ts = 0.0
+_last_cycle_ts = 0.0
+_last_supabase_push_ts = 0.0
 _last_backed_up_ledger_version = -1
 _last_backed_up_seq = -1
 _cached_tx_rows: deque[dict[str, Any]] = deque(maxlen=5000)
@@ -60,6 +62,7 @@ class SnapshotConflictError(ValueError):
 @dataclass
 class BackupRuntimeStatus:
     snapshot_interval_sec: float
+    standby_mode: bool
     local_dir: str
     local_latest_seq: int
     local_latest_at: str | None
@@ -80,6 +83,7 @@ class BackupRuntimeStatus:
 
 backup_status = BackupRuntimeStatus(
     snapshot_interval_sec=settings.SNAPSHOT_INTERVAL_SECONDS,
+    standby_mode=settings.STANDBY_MODE,
     local_dir=settings.BACKUP_DIR,
     local_latest_seq=0,
     local_latest_at=None,
@@ -898,11 +902,14 @@ async def pull_snapshot_from_primary() -> dict[str, Any] | None:
 
 
 async def execute_full_backup_cycle(save_checkpoint: bool = False, force: bool = False) -> dict[str, Any]:
-    """Capture snapshot and dispatch across Local + Standby + Supabase only when changes exist."""
-    global _last_checkpoint_ts, _last_backed_up_ledger_version, _last_backed_up_seq
+    """Capture snapshot and dispatch across Local + Standby (fast 2s debounce) + Supabase (throttled)."""
+    global _last_checkpoint_ts, _last_cycle_ts, _last_supabase_push_ts, _last_backed_up_ledger_version, _last_backed_up_seq
+    if settings.STANDBY_MODE and not force:
+        return {"skipped": True, "seq": market_engine.seq, "reason": "standby_mode"}
+
     now = time.time()
     cur_ledger_ver = get_ledger_version()
-    do_ckpt = save_checkpoint or (now - _last_checkpoint_ts >= 120.0)
+    do_ckpt = save_checkpoint or (now - _last_checkpoint_ts >= 60.0)
 
     # P4 fix: Skip redundant DB export and remote uploads if neither ledger nor checkpoint changed
     if not force and not do_ckpt and cur_ledger_ver == _last_backed_up_ledger_version:
@@ -921,6 +928,7 @@ async def execute_full_backup_cycle(save_checkpoint: bool = False, force: bool =
 
     if do_ckpt:
         _last_checkpoint_ts = now
+    _last_cycle_ts = now
 
     async with AsyncSessionLocal() as db:
         stocks_res = await db.execute(select(Stock))
@@ -936,18 +944,19 @@ async def execute_full_backup_cycle(save_checkpoint: bool = False, force: bool =
 
     write_local_snapshot(snapshot, save_checkpoint=do_ckpt)
 
-    # Push remote mirrors only when ledger mutated or forced/checkpointed
-    if force or do_ckpt or cur_ledger_ver >= 0:
-        results = await asyncio.gather(
-            push_snapshot_to_standby(snapshot),
-            push_snapshot_to_supabase(snapshot, save_rolling_slot=do_ckpt),
-            return_exceptions=True,
-        )
-        standby_ok = results[0] is True
-        supa_ok = results[1] is True
-    else:
-        standby_ok = False
-        supa_ok = False
+    should_push_supabase = (
+        force
+        or save_checkpoint
+        or (now - _last_supabase_push_ts >= max(5.0, settings.SUPABASE_MIN_INTERVAL_SECONDS))
+    )
+    tasks = [push_snapshot_to_standby(snapshot)]
+    if should_push_supabase:
+        _last_supabase_push_ts = now
+        tasks.append(push_snapshot_to_supabase(snapshot, save_rolling_slot=do_ckpt))
+
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    standby_ok = results[0] is True
+    supa_ok = (results[1] is True) if should_push_supabase and len(results) > 1 else False
 
     return {
         "seq": snapshot["seq"],
@@ -1022,12 +1031,12 @@ async def startup_auto_recover() -> dict[str, Any] | None:
 
 
 async def snapshot_exporter_loop() -> None:
-    """Periodic + event-driven backup exporter (or pull loop when running as Tier-2 Standby)."""
+    """Periodic + 2s-debounced trade-driven backup exporter (or pull loop when running as Tier-2 Standby)."""
     global _force_checkpoint_flag, _last_pulled_primary_marker
     Path(settings.BACKUP_DIR).mkdir(parents=True, exist_ok=True)
     while True:
         try:
-            interval = max(10.0, settings.SNAPSHOT_INTERVAL_SECONDS)
+            interval = max(2.0, settings.SNAPSHOT_INTERVAL_SECONDS)
             try:
                 await asyncio.wait_for(
                     _backup_trigger_event.wait(),
@@ -1039,7 +1048,9 @@ async def snapshot_exporter_loop() -> None:
             ckpt = _force_checkpoint_flag
             _force_checkpoint_flag = False
 
-            if settings.PRIMARY_SYNC_URL.strip():
+            if settings.PRIMARY_SYNC_URL.strip() or settings.STANDBY_MODE:
+                if settings.STANDBY_MODE and market_engine.is_market_open:
+                    market_engine.is_market_open = False
                 snap = await pull_snapshot_from_primary()
                 if snap:
                     marker = (snap.get("exported_at"), int(snap.get("seq", 0)))
@@ -1049,6 +1060,15 @@ async def snapshot_exporter_loop() -> None:
                         write_local_snapshot(snap, save_checkpoint=False)
                         _last_pulled_primary_marker = marker
                 continue
+
+            # Debounce rapid trade storms so concurrent orders trigger at most one Standby push per 2s
+            since_last = time.time() - _last_cycle_ts
+            if not ckpt and since_last < 2.0:
+                await asyncio.sleep(2.0 - since_last)
+                _backup_trigger_event.clear()
+                if _force_checkpoint_flag:
+                    ckpt = True
+                    _force_checkpoint_flag = False
 
             await execute_full_backup_cycle(save_checkpoint=ckpt, force=ckpt)
         except asyncio.CancelledError:

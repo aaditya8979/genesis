@@ -1253,6 +1253,31 @@ async def test_anti_script_abuse_and_socket_flood_gates(monkeypatch):
                     pass
 
 
+@pytest.mark.asyncio
+async def test_standby_mode_protection_and_resilience(monkeypatch):
+    """Verify STANDBY_MODE rejects trades (503) and blocks Supabase/standby overwrites until promoted."""
+    import app.backup_manager as bm_mod
+    import app.trading as tr_mod
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        u = await _register_and_login(ac, "standby.check@vitbhopal.ac.in", "25BCE99001")
+        tok = u["access_token"]
+
+        monkeypatch.setattr(tr_mod.settings, "STANDBY_MODE", True)
+        monkeypatch.setattr(bm_mod.settings, "STANDBY_MODE", True)
+
+        blocked = await ac.post(
+            "/api/v1/trade/order",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"symbol": "TMND", "action": "BUY", "quantity": 1, "client_order_id": "standby-blk-1"},
+        )
+        assert blocked.status_code == 503
+
+        cyc = await bm_mod.execute_full_backup_cycle(save_checkpoint=False, force=False)
+        assert cyc["skipped"] is True and cyc["reason"] == "standby_mode"
+
+
 
 
 

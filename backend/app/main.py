@@ -709,6 +709,9 @@ async def market_tick_loop() -> None:
             tick_count += 1
             _trade_dirty_event.clear()
 
+            if settings.STANDBY_MODE:
+                continue
+
             # P3 fix: At most 1 market update per second, sending changed fields only
             if market_engine.is_restoring:
                 continue
@@ -722,14 +725,26 @@ async def market_tick_loop() -> None:
 
             if tick_count % 6 == 0 and not market_engine.is_restoring:
                 async with AsyncSessionLocal() as db:
-                    await run_autonomous_dummy_bot_trades(db)
-                    await run_short_squeeze_supervisor(db)
-                    if tick_count % 120 == 0:
-                        await prune_excess_dummy_transactions(db)
+                    try:
+                        await run_autonomous_dummy_bot_trades(db)
+                    except Exception as exc:
+                        logger.warning("Autonomous bot trade cycle skipped: %s", exc)
+                    try:
+                        await run_short_squeeze_supervisor(db)
+                    except Exception as exc:
+                        logger.warning("Short squeeze supervisor cycle warning: %s", exc)
+                    if tick_count % 120 == 0 and ws_manager.active_count < 200:
+                        try:
+                            await prune_excess_dummy_transactions(db)
+                        except Exception as exc:
+                            logger.warning("Dummy tx prune skipped: %s", exc)
                     # P6 fix: Recalculate admin telemetry every 12s (within 10-15s budget)
                     if tick_count % 12 == 0 and ws_manager.admin_sockets:
-                        overview = await compute_admin_overview(db, force=True)
-                        await ws_manager.broadcast_admin({"event": "ADMIN_TELEMETRY", "data": overview})
+                        try:
+                            overview = await compute_admin_overview(db, force=True)
+                            await ws_manager.broadcast_admin({"event": "ADMIN_TELEMETRY", "data": overview})
+                        except Exception as exc:
+                            logger.warning("Admin telemetry broadcast warning: %s", exc)
         except asyncio.CancelledError:
             break
         except Exception as exc:
@@ -779,6 +794,16 @@ app = FastAPI(
     redoc_url="/redoc" if settings.ENVIRONMENT == "test" else None,
     openapi_url="/openapi.json" if settings.ENVIRONMENT == "test" else None,
 )
+
+
+@app.exception_handler(Exception)
+async def global_unhandled_exception_handler(_request: Request, exc: Exception):
+    """Prevent unhandled runtime errors from leaking stack traces or crashing middleware."""
+    logger.exception("Unhandled exchange API error: %s", exc)
+    return ORJSONResponse(
+        status_code=500,
+        content={"detail": "Exchange temporarily busy; please retry cleanly."},
+    )
 
 raw_cors = (settings.CORS_ORIGINS or "").strip()
 if raw_cors == "*":
@@ -1016,6 +1041,7 @@ async def student_login(body: StudentLoginRequest, request: Request, db: AsyncSe
             await db.commit()
             _invalidate_overview_cache()
             bump_ledger_version()
+            request_background_backup()
         student_ip_reg_limiter.clear(ip_reg_key)
         student_code_limiter.clear(rate_key)
 
@@ -1148,6 +1174,7 @@ async def place_order(
         client_order_id=body.client_order_id,
     )
     _trade_dirty_event.set()
+    request_background_backup()
     return result
 
 
@@ -1290,6 +1317,7 @@ async def admin_import_real_users(
     invalidate_backup_cache()
     bump_ledger_version()
     _invalidate_overview_cache()
+    request_background_backup(checkpoint=True)
     return {
         "status": "IMPORTED",
         "created": created,
@@ -1329,6 +1357,7 @@ async def admin_issue_login_code(reg_no: str, _admin=Depends(verify_admin), db: 
     student_ip_reg_limiter.clear_matching(f":{clean_reg}")
     bump_ledger_version()
     _invalidate_overview_cache()
+    request_background_backup()
     return {
         "registration_no": clean_reg,
         "email": user.email,
@@ -1369,6 +1398,7 @@ async def admin_delete_user(
     invalidate_backup_cache()
     bump_ledger_version()
     _invalidate_overview_cache()
+    request_background_backup()
     return {"status": "DELETED", "registration_no": clean_reg}
 
 
@@ -1470,6 +1500,7 @@ async def admin_topup(body: TopupRequest, _admin=Depends(verify_admin), db: Asyn
         bump_ledger_version()
         market_engine.bump_account_event()
         _invalidate_overview_cache()
+        request_background_backup()
         portfolio = await compute_user_portfolio(db, user.id)
 
     delivered = await ws_manager.send_to_user(user.id, {
@@ -1546,6 +1577,7 @@ async def admin_trigger_era(body: TriggerEraRequest, _admin=Depends(verify_admin
     liquidations = await run_short_squeeze_supervisor(db)
     payload = market_engine.build_tick_payload("ERA_SHOCK")
     await ws_manager.broadcast_market(payload)
+    request_background_backup(checkpoint=True)
 
     return {
         "status": "ERA_APPLIED",
@@ -1814,8 +1846,8 @@ async def system_restore_from_supabase(
 
 
 MAX_MARKET_SOCKETS = 2500
-MAX_UNAUTH_MARKET_SOCKETS = 500
-UNAUTH_MARKET_WS_TIMEOUT_SEC = 20.0
+MAX_UNAUTH_MARKET_SOCKETS = 1200
+UNAUTH_MARKET_WS_TIMEOUT_SEC = 8.0
 
 
 def _is_allowed_ws_origin(websocket: WebSocket) -> bool:
@@ -1852,11 +1884,15 @@ async def market_websocket(websocket: WebSocket):
         await websocket.close(code=1013, reason="Authentication handshake queue busy; retry shortly")
         return
 
-    await ws_manager.connect_market(
-        websocket,
-        user_id=None,
-        initial_payload_text=market_engine.get_snapshot_json(),
-    )
+    try:
+        await ws_manager.connect_market(
+            websocket,
+            user_id=None,
+            initial_payload_text=market_engine.get_snapshot_json(),
+        )
+    except Exception:
+        ws_manager.disconnect_market(websocket)
+        return
     try:
 
         while True:

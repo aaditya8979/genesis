@@ -21,9 +21,11 @@ class Settings(BaseSettings):
     # Real-Time Tick & Snapshot Intervals
     TICK_INTERVAL_SECONDS: float = 1.0
     JITTER_INTERVAL_SECONDS: float = 2.0
-    SNAPSHOT_INTERVAL_SECONDS: float = 30.0
+    SNAPSHOT_INTERVAL_SECONDS: float = 10.0
+    SUPABASE_MIN_INTERVAL_SECONDS: float = 15.0
     BACKUP_DIR: str = "./backups"
     AUTO_RESTORE_ON_BOOT: bool = True
+    STANDBY_MODE: bool = False
     STANDBY_SYNC_URL: str = ""
     PRIMARY_SYNC_URL: str = ""
     STANDBY_SYNC_SECRET: str = "genesis_standby_sync_2026"
