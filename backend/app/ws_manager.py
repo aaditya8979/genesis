@@ -37,8 +37,16 @@ class WebSocketManager:
     def active_count(self) -> int:
         return len(self.market_sockets)
 
-    async def connect_market(self, websocket: WebSocket, user_id: str | None = None, exp_ts: float | None = None) -> None:
+    async def connect_market(
+        self,
+        websocket: WebSocket,
+        user_id: str | None = None,
+        exp_ts: float | None = None,
+        initial_payload_text: str | None = None,
+    ) -> None:
         await websocket.accept()
+        if initial_payload_text is not None:
+            await websocket.send_text(initial_payload_text)
         self.market_sockets[websocket] = user_id
         if exp_ts is not None:
             self.market_socket_exp[websocket] = exp_ts
@@ -104,7 +112,7 @@ class WebSocketManager:
         serialized = dumps_json(payload)
         sockets = list(self.market_sockets.keys())
         results = await asyncio.gather(
-            *(self._safe_send(ws, serialized, timeout=1.0) for ws in sockets),
+            *(self._safe_send(ws, serialized, timeout=2.0) for ws in sockets),
             return_exceptions=True,
         )
         self.total_broadcasts += 1

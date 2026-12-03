@@ -1814,8 +1814,8 @@ async def system_restore_from_supabase(
 
 
 MAX_MARKET_SOCKETS = 2500
-MAX_UNAUTH_MARKET_SOCKETS = 300
-UNAUTH_MARKET_WS_TIMEOUT_SEC = 10.0
+MAX_UNAUTH_MARKET_SOCKETS = 500
+UNAUTH_MARKET_WS_TIMEOUT_SEC = 20.0
 
 
 def _is_allowed_ws_origin(websocket: WebSocket) -> bool:
@@ -1852,9 +1852,12 @@ async def market_websocket(websocket: WebSocket):
         await websocket.close(code=1013, reason="Authentication handshake queue busy; retry shortly")
         return
 
-    await ws_manager.connect_market(websocket, user_id=None)
+    await ws_manager.connect_market(
+        websocket,
+        user_id=None,
+        initial_payload_text=market_engine.get_snapshot_json(),
+    )
     try:
-        await websocket.send_text(market_engine.get_snapshot_json())
 
         while True:
             is_unauth = ws_manager.market_sockets.get(websocket) is None
