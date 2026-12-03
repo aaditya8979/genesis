@@ -896,10 +896,11 @@ async def push_snapshot_to_standby(snapshot: dict[str, Any]) -> bool:
 async def pull_snapshot_from_primary() -> dict[str, Any] | None:
     if not settings.PRIMARY_SYNC_URL.strip():
         return None
+    base_url = settings.PRIMARY_SYNC_URL.strip().rstrip("/")
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=5.0, verify=_should_verify_tls(base_url)) as client:
             resp = await client.get(
-                f"{settings.PRIMARY_SYNC_URL.strip().rstrip('/')}/api/v1/system/snapshot",
+                f"{base_url}/api/v1/system/snapshot",
                 headers={"X-Sync-Secret": settings.STANDBY_SYNC_SECRET},
             )
             if resp.status_code != 200:
