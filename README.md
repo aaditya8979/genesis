@@ -398,3 +398,94 @@ flowchart TB
 - **Real-Time Updates:** WebSockets facilitate live communication between the backend and connected frontend clients.
 
 **Deployment:** The frontend is hosted on Vercel. Backend hosting is managed separately.
+
+## 6. Key Features
+
+GENESIS 2026 provides an interactive virtual stock market environment where participants can experience trading operations, manage virtual investments, and compete with other participants.
+
+### 6.1 Participant Features
+
+- **Virtual Wallet:** Every participant starts with ₹25,000 in virtual funds.
+- **Market Watchlist:** Browse available companies and monitor their stock prices and market movements.
+- **Trading Terminal:** Execute BUY, SELL, SHORT, and COVER operations.
+- **Interactive Stock Charts:** Visualize stock price movements through interactive financial charts.
+- **Portfolio Management:** Monitor holdings, invested value, available cash, and overall portfolio performance.
+- **Profit & Loss Tracking:** Track portfolio gains and losses.
+- **Transaction History:** Review previously executed trading transactions.
+- **Live Leaderboard:** Compare performance and rankings with other participants.
+- **Real-Time Market Updates:** Receive market updates through WebSocket communication.
+
+### 6.2 Feature Architecture
+
+```mermaid
+flowchart TB
+    A["GENESIS 2026 — Participant Dashboard"]
+
+    subgraph MARKET["Market Exploration"]
+        B["Market Watchlist"]
+        C["Stock Price Monitoring"]
+        D["Interactive Charts"]
+    end
+
+    subgraph TRADING["Virtual Trading"]
+        E["Trading Terminal"]
+        F["BUY / SELL"]
+        G["SHORT / COVER"]
+    end
+
+    subgraph PORTFOLIO["Portfolio Management"]
+        H["Holdings"]
+        I["Wallet & Invested Value"]
+        J["Profit & Loss"]
+        K["Transaction History"]
+    end
+
+    subgraph COMPETITION["Performance Tracking"]
+        L["Live Leaderboard"]
+        M["Participant Rankings"]
+    end
+
+    A --> MARKET
+    A --> TRADING
+    A --> PORTFOLIO
+    A --> COMPETITION
+
+    B --> C
+    C --> D
+    E --> F
+    E --> G
+    H --> I
+    I --> J
+    J --> K
+    L --> M
+
+    classDef root fill:#102A43,stroke:#60A5FA,color:#FFFFFF,stroke-width:2px
+    classDef market fill:#123B65,stroke:#38BDF8,color:#FFFFFF,stroke-width:1.5px
+    classDef trading fill:#172554,stroke:#3B82F6,color:#FFFFFF,stroke-width:1.5px
+    classDef portfolio fill:#075985,stroke:#7DD3FC,color:#FFFFFF,stroke-width:1.5px
+    classDef competition fill:#164E63,stroke:#22D3EE,color:#FFFFFF,stroke-width:1.5px
+
+    class A root
+    class B,C,D market
+    class E,F,G trading
+    class H,I,J,K portfolio
+    class L,M competition
+
+    style MARKET fill:#0B1F36,stroke:#38BDF8,stroke-width:2px,color:#E0F2FE
+    style TRADING fill:#111D3B,stroke:#3B82F6,stroke-width:2px,color:#DBEAFE
+    style PORTFOLIO fill:#102A56,stroke:#60A5FA,stroke-width:2px,color:#DBEAFE
+    style COMPETITION fill:#0C354F,stroke:#22D3EE,stroke-width:2px,color:#CFFAFE
+```
+
+### 6.3 Learning Objectives
+
+GENESIS 2026 aims to help participants:
+
+- Understand basic stock market operations.
+- Learn different trading positions and order actions.
+- Monitor price movements and market trends.
+- Understand portfolio valuation and profit/loss calculations.
+- Develop decision-making skills through simulated trading.
+- Experience competitive market participation.
+
+**Important:**
