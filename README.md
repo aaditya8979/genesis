@@ -620,3 +620,83 @@ After configuring the frontend, backend, and database:
 - Verify that the application loads without critical runtime errors.
 
 **Note:** These are general setup instructions. Check the repository's actual environment files, dependency manifests, database migrations, and backend entry point before running the commands. Do not commit environment files containing secrets.
+
+
+## 8. Project Structure
+
+GENESIS 2026 follows a frontend-backend project structure that separates the participant-facing interface from backend services and application logic.
+
+### 8.1 Directory Structure
+
+```text
+genesis/
+│
+├── frontend/
+│   ├── public/
+│   │   └── genesis-trading-bg.jpg
+│   │
+│   ├── src/
+│   │   ├── components/
+│   │   │   ├── CompanyIcon.tsx
+│   │   │   ├── ExecutionDock.tsx
+│   │   │   ├── WatchlistSidebar.tsx
+│   │   │   ├── CandlestickChart.tsx
+│   │   │   ├── HoldingsBlotter.tsx
+│   │   │   ├── PortfolioView.tsx
+│   │   │   ├── TradingTerminal.tsx
+│   │   │   ├── LoginGate.tsx
+│   │   │   └── AdminPortal.tsx
+│   │   │
+│   │   ├── index.css
+│   │   └── ...
+│   │
+│   ├── package.json
+│   ├── vite.config.ts
+│   └── ...
+│
+├── backend/
+│   └── app/
+│       ├── main.py
+│       ├── auth.py
+│       ├── trading.py
+│       ├── market_engine.py
+│       ├── models.py
+│       └── ...
+│
+└── README.md
+```
+
+### 8.2 Frontend Components
+
+| Component | Responsibility |
+|---|---|
+| `LoginGate.tsx` | Participant login interface |
+| `TradingTerminal.tsx` | Main trading interface |
+| `WatchlistSidebar.tsx` | Displays available companies and market information |
+| `ExecutionDock.tsx` | Provides trading order controls |
+| `CandlestickChart.tsx` | Visualizes stock price movements |
+| `HoldingsBlotter.tsx` | Displays participant holdings |
+| `PortfolioView.tsx` | Displays portfolio information and transaction history |
+| `CompanyIcon.tsx` | Provides consistent company icon representation |
+| `index.css` | Global styling and theme configuration |
+
+### 8.3 Backend Components
+
+| Component | Responsibility |
+|---|---|
+| `main.py` | Backend application entry point |
+| `auth.py` | Authentication-related functionality |
+| `trading.py` | Trading-related operations |
+| `market_engine.py` | Market engine functionality |
+| `models.py` | Application data models |
+
+### 8.4 Architecture Organization
+
+The repository separates responsibilities into two primary development areas:
+
+- **Frontend:** Handles the user interface, participant interactions, trading controls, visualizations, and application state.
+- **Backend:** Handles server-side application logic, authentication, trading operations, market processing, and data models.
+
+This separation helps organize development, maintain individual components, and support future application enhancements.
+
+**Note:** This is an illustrative project structure based on the identified project files, not a complete repository inventory. The actual repository may contain additional directories and files.
