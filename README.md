@@ -25,12 +25,22 @@ GENESIS 2026 is a virtual stock market simulation where participants experience 
 
 ```mermaid
 flowchart TD
-    A[Login] --> B[₹25,000 Virtual Wallet]
-    B --> C[Explore Stock Market]
-    C --> D[Buy / Sell / Short / Cover]
-    D --> E[Manage Portfolio]
-    E --> F[Track Profit & Loss]
-    F --> G[Live Leaderboard]
+    A["Login"] --> B["₹25,000 Virtual Wallet"]
+    B --> C["Explore Stock Market"]
+    C --> D["Select a Company"]
+    D --> E["Execute Trading Operations"]
+    E --> F["BUY / SELL / SHORT / COVER"]
+    F --> G["Manage Portfolio & Holdings"]
+    G --> H["Track Profit & Loss"]
+    H --> I["View Live Leaderboard"]
+
+    classDef start fill:#123B65,stroke:#38BDF8,color:#FFFFFF,stroke-width:2px
+    classDef process fill:#172554,stroke:#3B82F6,color:#FFFFFF,stroke-width:2px
+    classDef final fill:#075985,stroke:#7DD3FC,color:#FFFFFF,stroke-width:2px
+
+    class A start
+    class B,C,D,E,F,G,H process
+    class I final
 ```
 
 ## 🛠️ Technology Stack
