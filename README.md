@@ -159,3 +159,43 @@ flowchart TB
 6. WebSocket communication delivers real-time market updates to the frontend.
 
 This layered architecture separates user interaction, business logic, data persistence, and real-time communication, making the application easier to maintain and extend.
+
+
+## 3. Participant Workflow
+
+The participant workflow represents the complete trading journey within GENESIS 2026. Every participant starts with a virtual wallet and can explore the stock market, execute trades, manage their portfolio, and monitor their performance.
+
+### Trading Workflow Diagram
+
+```mermaid
+flowchart TD
+    A["Login"] --> B["₹25,000 Virtual Wallet"]
+    B --> C["Explore Stock Market"]
+    C --> D["Select a Company"]
+    D --> E["Execute Trading Operations"]
+    E --> F["BUY / SELL / SHORT / COVER"]
+    F --> G["Manage Portfolio & Holdings"]
+    G --> H["Track Profit & Loss"]
+    H --> I["View Live Leaderboard"]
+
+    classDef start fill:#123B65,stroke:#38BDF8,color:#FFFFFF,stroke-width:2px
+    classDef process fill:#172554,stroke:#3B82F6,color:#FFFFFF,stroke-width:2px
+    classDef final fill:#075985,stroke:#7DD3FC,color:#FFFFFF,stroke-width:2px
+
+    class A start
+    class B,C,D,E,F,G,H process
+    class I final
+```
+
+### Workflow Explanation
+
+1. **Login:** Participants access the platform through the login interface.
+2. **Virtual Wallet:** Each participant starts with ₹25,000 in virtual trading funds.
+3. **Explore Market:** Participants browse available companies and monitor stock prices.
+4. **Select Company:** Participants choose a company based on its available market information.
+5. **Execute Trades:** Participants can perform BUY, SELL, SHORT, and COVER operations.
+6. **Manage Portfolio:** Holdings and portfolio information help participants monitor their positions.
+7. **Track Performance:** Participants monitor their profit and loss.
+8. **Live Leaderboard:** Participants compare their performance with other participants.
+
+**Objective:** Provide a practical, risk-free environment where students can understand stock market operations through virtual trading.
