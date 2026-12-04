@@ -50,3 +50,87 @@ GENESIS 2026 is an educational stock market simulation. All trading activities u
 ---
 
 **GENESIS 2026 — Learn. Trade. Compete.**
+
+
+## System Architecture
+
+```mermaid
+flowchart TB
+    subgraph USER["Participant Layer"]
+        A["Student / Participant"]
+        B["Login & Authentication"]
+        C["Trading Dashboard"]
+    end
+
+    subgraph FRONTEND["Frontend — React + Vite"]
+        D["Market Watchlist"]
+        E["Trading Terminal"]
+        F["Portfolio & Holdings"]
+        G["Transaction History"]
+        H["Live Leaderboard"]
+        I["Zustand State Management"]
+    end
+
+    subgraph BACKEND["Backend — FastAPI"]
+        J["Authentication Service"]
+        K["Trading Engine"]
+        L["Market Data Service"]
+        M["Portfolio Calculator"]
+        N["Leaderboard Service"]
+        O["WebSocket Manager"]
+    end
+
+    subgraph DATA["Data Layer"]
+        P[("PostgreSQL Database")]
+        Q["Users & Wallets"]
+        R["Orders & Transactions"]
+        S["Companies & Market Prices"]
+        T["Portfolio & Holdings"]
+    end
+
+    A --> B
+    B --> J
+    J --> C
+    C --> D
+    C --> E
+    C --> F
+    C --> G
+    C --> H
+
+    D --> I
+    E --> I
+    F --> I
+    G --> I
+    H --> I
+
+    I <--> K
+    I <--> L
+    I <--> M
+    I <--> N
+
+    J --> P
+    K --> P
+    L --> P
+    M --> P
+    N --> P
+
+    P --- Q
+    P --- R
+    P --- S
+    P --- T
+
+    L --> O
+    K --> O
+    O -- "Real-time Updates" --> I
+```
+
+### Core Application Flow
+
+1. Participants authenticate and access their virtual trading dashboard.
+2. The market watchlist displays available companies and market prices.
+3. Participants place BUY, SELL, SHORT, or COVER orders through the trading terminal.
+4. The backend processes trading operations and updates portfolio data.
+5. Market updates are delivered through WebSockets.
+6. Portfolio performance and leaderboard rankings reflect the latest available data.
+
+**Note:** This diagram represents the high-level application architecture, not a complete API or database schema.
