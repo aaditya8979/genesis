@@ -1,4 +1,4 @@
-# GENESIS 2026 — Institutional Trading Engine & War Room.
+# GENESIS 2026 — Institutional Trading Engine & War Room
 
 High-throughput virtual stock exchange engineered for **1,000+ concurrent traders** behind campus Fortinet DPI firewalls
 
