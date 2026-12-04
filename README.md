@@ -52,85 +52,110 @@ GENESIS 2026 is an educational stock market simulation. All trading activities u
 **GENESIS 2026 — Learn. Trade. Compete.**
 
 
-## System Architecture
+## 2. System Architecture
+
+GENESIS 2026 follows a layered architecture consisting of three major components: the **Frontend**, **Backend**, and **Database**. These layers work together to provide participants with a real-time virtual stock trading experience.
+
+### Architecture Diagram
 
 ```mermaid
 flowchart TB
-    subgraph USER["Participant Layer"]
-        A["Student / Participant"]
-        B["Login & Authentication"]
-        C["Trading Dashboard"]
+    U(["Participant"])
+
+    subgraph FE["FRONTEND — REACT + VITE"]
+        direction TB
+        UI["Student Dashboard"]
+        subgraph FEATURES["Application Modules"]
+            direction LR
+            MW["Market Watchlist"]
+            TT["Trading Terminal"]
+            PH["Portfolio & Holdings"]
+            TH["Transaction History"]
+            LB["Live Leaderboard"]
+        end
+        STATE["Zustand State Management"]
+        UI --> FEATURES
+        FEATURES --> STATE
     end
 
-    subgraph FRONTEND["Frontend — React + Vite"]
-        D["Market Watchlist"]
-        E["Trading Terminal"]
-        F["Portfolio & Holdings"]
-        G["Transaction History"]
-        H["Live Leaderboard"]
-        I["Zustand State Management"]
+    subgraph BE["BACKEND — FASTAPI"]
+        direction TB
+        AUTH["Authentication Service"]
+        MARKET["Market Data Service"]
+        TRADE["Trading Engine"]
+        PORT["Portfolio Calculator"]
+        LEADER["Leaderboard Service"]
+        WS["WebSocket Manager"]
     end
 
-    subgraph BACKEND["Backend — FastAPI"]
-        J["Authentication Service"]
-        K["Trading Engine"]
-        L["Market Data Service"]
-        M["Portfolio Calculator"]
-        N["Leaderboard Service"]
-        O["WebSocket Manager"]
+    subgraph DB["DATABASE — POSTGRESQL"]
+        direction TB
+        DATABASE[("PostgreSQL")]
+        subgraph TABLES["Data Entities"]
+            direction LR
+            USERS["Users & Wallets"]
+            ORDERS["Orders & Transactions"]
+            STOCKS["Companies & Prices"]
+            HOLDINGS["Portfolio & Holdings"]
+        end
+        DATABASE --> TABLES
     end
 
-    subgraph DATA["Data Layer"]
-        P[("PostgreSQL Database")]
-        Q["Users & Wallets"]
-        R["Orders & Transactions"]
-        S["Companies & Market Prices"]
-        T["Portfolio & Holdings"]
-    end
+    U --> UI
+    STATE <--> AUTH
+    STATE <--> MARKET
+    STATE <--> TRADE
+    STATE <--> PORT
+    STATE <--> LEADER
 
-    A --> B
-    B --> J
-    J --> C
-    C --> D
-    C --> E
-    C --> F
-    C --> G
-    C --> H
+    AUTH <--> DATABASE
+    MARKET <--> DATABASE
+    TRADE <--> DATABASE
+    PORT <--> DATABASE
+    LEADER <--> DATABASE
 
-    D --> I
-    E --> I
-    F --> I
-    G --> I
-    H --> I
+    MARKET --> WS
+    TRADE --> WS
+    WS -- "Live Market Updates" --> STATE
 
-    I <--> K
-    I <--> L
-    I <--> M
-    I <--> N
+    classDef user fill:#102A43,stroke:#60A5FA,color:#FFFFFF,stroke-width:2px
+    classDef frontend fill:#123B65,stroke:#38BDF8,color:#FFFFFF,stroke-width:1.5px
+    classDef state fill:#075985,stroke:#7DD3FC,color:#FFFFFF,stroke-width:2px
+    classDef backend fill:#172554,stroke:#3B82F6,color:#FFFFFF,stroke-width:1.5px
+    classDef database fill:#1E3A8A,stroke:#93C5FD,color:#FFFFFF,stroke-width:2px
+    classDef entities fill:#1D4ED8,stroke:#60A5FA,color:#FFFFFF
+    classDef module fill:#164E63,stroke:#22D3EE,color:#FFFFFF
 
-    J --> P
-    K --> P
-    L --> P
-    M --> P
-    N --> P
+    class U user
+    class UI frontend
+    class MW,TT,PH,TH,LB module
+    class STATE state
+    class AUTH,MARKET,TRADE,PORT,LEADER,WS backend
+    class DATABASE database
+    class USERS,ORDERS,STOCKS,HOLDINGS entities
 
-    P --- Q
-    P --- R
-    P --- S
-    P --- T
-
-    L --> O
-    K --> O
-    O -- "Real-time Updates" --> I
+    style FE fill:#0B1F36,stroke:#38BDF8,stroke-width:2px,color:#E0F2FE
+    style BE fill:#111D3B,stroke:#3B82F6,stroke-width:2px,color:#DBEAFE
+    style DB fill:#102A56,stroke:#60A5FA,stroke-width:2px,color:#DBEAFE
+    style FEATURES fill:#102D48,stroke:#22D3EE,color:#E0F2FE
+    style TABLES fill:#173B75,stroke:#93C5FD,color:#DBEAFE
 ```
 
-### Core Application Flow
+### Architecture Components
 
-1. Participants authenticate and access their virtual trading dashboard.
-2. The market watchlist displays available companies and market prices.
-3. Participants place BUY, SELL, SHORT, or COVER orders through the trading terminal.
-4. The backend processes trading operations and updates portfolio data.
-5. Market updates are delivered through WebSockets.
-6. Portfolio performance and leaderboard rankings reflect the latest available data.
+- **Participant Layer:** Provides students access to the virtual trading platform.
+- **Frontend Layer:** Built with React and Vite, it provides the trading dashboard, market watchlist, trading terminal, portfolio, transaction history, and leaderboard. Zustand manages frontend application state.
+- **Backend Layer:** Built with FastAPI, it handles authentication, market data, trade execution, portfolio calculations, leaderboard services, and WebSocket communication.
+- **Database Layer:** PostgreSQL stores application data, including users, virtual wallets, companies, market prices, orders, transactions, and portfolio holdings.
+- **Real-Time Communication:** The WebSocket Manager delivers live market updates to the frontend, keeping the participant interface synchronized with market activity.
 
-**Note:** This diagram represents the high-level application architecture, not a complete API or database schema.
+### Application Workflow
+
+1. Participants access the platform through the student dashboard.
+2. The frontend communicates with backend services to retrieve market and account information.
+3. Participants submit trading orders through the Trading Terminal.
+4. The Trading Engine processes trading operations and interacts with the database.
+5. Portfolio and leaderboard services provide updated performance information.
+6. WebSocket communication delivers real-time market updates to the frontend.
+
+This layered architecture separates user interaction, business logic, data persistence, and real-time communication, making the application easier to maintain and extend.
