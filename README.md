@@ -209,3 +209,96 @@ flowchart TD
 8. **Live Leaderboard:** Participants compare their performance with other participants.
 
 **Objective:** Provide a practical, risk-free environment where students can understand stock market operations through virtual trading.
+
+
+## 4. Backend Architecture
+
+GENESIS 2026 uses **FastAPI** as its backend framework. The backend is organized into dedicated services that handle authentication, market data, trading operations, portfolio calculations, leaderboard functionality, and real-time communication.
+
+### Backend Service Diagram
+
+```mermaid
+flowchart TB
+    FE["Frontend — React + Vite"]
+
+    subgraph BACKEND["BACKEND — FASTAPI"]
+        direction TB
+        AUTH["Authentication Service"]
+        MARKET["Market Data Service"]
+        TRADE["Trading Engine"]
+        PORT["Portfolio Calculator"]
+        LEADER["Leaderboard Service"]
+        WS["WebSocket Manager"]
+
+        MARKET --> WS
+        TRADE --> WS
+    end
+
+    subgraph DATABASE["DATA LAYER — POSTGRESQL"]
+        DB[("PostgreSQL Database")]
+        USERS["Users & Wallets"]
+        ORDERS["Orders & Transactions"]
+        STOCKS["Companies & Market Prices"]
+        HOLDINGS["Portfolio & Holdings"]
+
+        DB --- USERS
+        DB --- ORDERS
+        DB --- STOCKS
+        DB --- HOLDINGS
+    end
+
+    FE <--> AUTH
+    FE <--> MARKET
+    FE <--> TRADE
+    FE <--> PORT
+    FE <--> LEADER
+
+    AUTH <--> DB
+    MARKET <--> DB
+    TRADE <--> DB
+    PORT <--> DB
+    LEADER <--> DB
+
+    WS -->|"Real-Time Market Updates"| FE
+
+    classDef frontend fill:#123B65,stroke:#38BDF8,color:#FFFFFF,stroke-width:2px
+    classDef service fill:#172554,stroke:#3B82F6,color:#FFFFFF,stroke-width:2px
+    classDef websocket fill:#075985,stroke:#7DD3FC,color:#FFFFFF,stroke-width:2px
+    classDef database fill:#1E3A8A,stroke:#93C5FD,color:#FFFFFF,stroke-width:2px
+    classDef entity fill:#164E63,stroke:#22D3EE,color:#FFFFFF,stroke-width:1.5px
+
+    class FE frontend
+    class AUTH,MARKET,TRADE,PORT,LEADER service
+    class WS websocket
+    class DB database
+    class USERS,ORDERS,STOCKS,HOLDINGS entity
+
+    style BACKEND fill:#111D3B,stroke:#3B82F6,stroke-width:2px,color:#DBEAFE
+    style DATABASE fill:#102A56,stroke:#60A5FA,stroke-width:2px,color:#DBEAFE
+```
+
+### Backend Services
+
+| Service | Responsibility |
+|---|---|
+| Authentication Service | Manages participant authentication. |
+| Market Data Service | Provides company and stock market information. |
+| Trading Engine | Handles BUY, SELL, SHORT, and COVER operations. |
+| Portfolio Calculator | Calculates portfolio values and performance. |
+| Leaderboard Service | Supports participant performance rankings. |
+| WebSocket Manager | Facilitates real-time market updates. |
+
+### Database Layer
+
+PostgreSQL serves as the application's persistent data storage layer. The architecture organizes information into the following major data categories:
+
+- **Users & Wallets:** Participant accounts and virtual wallet information.
+- **Orders & Transactions:** Trading orders and transaction records.
+- **Companies & Market Prices:** Company information and stock price data.
+- **Portfolio & Holdings:** Participant holdings and portfolio information.
+
+### Real-Time Communication
+
+The WebSocket Manager facilitates real-time communication between the backend and frontend. It allows market updates to be delivered to connected participants without requiring continuous manual page refreshes.
+
+**Note:** This diagram illustrates the high-level backend architecture. Actual implementation details and service-to-database relationships should be verified against the project source code.
