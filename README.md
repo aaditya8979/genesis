@@ -489,3 +489,134 @@ GENESIS 2026 aims to help participants:
 - Experience competitive market participation.
 
 **Important:**
+
+
+## 7. Installation & Setup
+
+Follow the instructions below to configure and run the GENESIS 2026 application in a local development environment.
+
+### 7.1 Prerequisites
+
+Ensure the following tools are installed:
+
+- Node.js and npm
+- Python 3.x
+- PostgreSQL
+- Git
+- Visual Studio Code (recommended)
+
+### 7.2 Clone the Repository
+
+```bash
+git clone https://github.com/aaditya8979/genesis.git
+cd genesis
+```
+
+### 7.3 Frontend Setup
+
+Navigate to the frontend directory:
+
+```bash
+cd frontend
+```
+
+Install the project dependencies:
+
+```bash
+npm install
+```
+
+Start the frontend development server:
+
+```bash
+npm run dev
+```
+
+The Vite development server will display the local URL in the terminal.
+
+### 7.4 Backend Setup
+
+Open a separate terminal and navigate to the backend directory:
+
+```bash
+cd backend
+```
+
+Create a Python virtual environment:
+
+```bash
+python -m venv venv
+```
+
+Activate the environment.
+
+**Windows:**
+
+```bash
+venv\Scripts\activate
+```
+
+**macOS / Linux:**
+
+```bash
+source venv/bin/activate
+```
+
+Install backend dependencies:
+
+```bash
+pip install -r requirements.txt
+```
+
+Start the FastAPI development server using the project's configured entry point and environment settings.
+
+### 7.5 Database Configuration
+
+1. Install and configure PostgreSQL.
+2. Create the database required by the application.
+3. Configure the database connection using the project's environment variables.
+4. Apply the database migrations or initialization procedure specified by the project.
+5. Verify that the backend can connect to the database.
+
+### 7.6 Local Development Architecture
+
+```mermaid id="q2w8xv"
+flowchart TB
+    DEV["Developer"]
+
+    subgraph LOCAL["LOCAL DEVELOPMENT ENVIRONMENT"]
+        direction LR
+        FE["Frontend<br/>React + Vite"]
+        BE["Backend<br/>FastAPI"]
+        DB[("PostgreSQL")]
+    end
+
+    DEV --> FE
+    DEV --> BE
+    FE <--> BE
+    BE <--> DB
+
+    classDef dev fill:#102A43,stroke:#60A5FA,color:#FFFFFF,stroke-width:2px
+    classDef frontend fill:#123B65,stroke:#38BDF8,color:#FFFFFF,stroke-width:2px
+    classDef backend fill:#172554,stroke:#3B82F6,color:#FFFFFF,stroke-width:2px
+    classDef database fill:#1E3A8A,stroke:#93C5FD,color:#FFFFFF,stroke-width:2px
+
+    class DEV dev
+    class FE frontend
+    class BE backend
+    class DB database
+
+    style LOCAL fill:#0B1F36,stroke:#38BDF8,stroke-width:2px,color:#E0F2FE
+```
+
+### 7.7 Verify the Setup
+
+After configuring the frontend, backend, and database:
+
+- Confirm that the frontend starts successfully.
+- Confirm that the backend API starts successfully.
+- Verify the database connection.
+- Check that the frontend can communicate with the backend.
+- Verify that the application loads without critical runtime errors.
+
+**Note:** These are general setup instructions. Check the repository's actual environment files, dependency manifests, database migrations, and backend entry point before running the commands. Do not commit environment files containing secrets.
