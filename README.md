@@ -302,3 +302,99 @@ PostgreSQL serves as the application's persistent data storage layer. The archit
 The WebSocket Manager facilitates real-time communication between the backend and frontend. It allows market updates to be delivered to connected participants without requiring continuous manual page refreshes.
 
 **Note:** This diagram illustrates the high-level backend architecture. Actual implementation details and service-to-database relationships should be verified against the project source code.
+
+
+
+## 5. Technology Stack
+
+GENESIS 2026 is developed using a modern web technology stack designed to support an interactive trading interface, backend processing, persistent data storage, and real-time market updates.
+
+### Technologies Overview
+
+| Layer | Technology | Purpose |
+|---|---|---|
+| Frontend | React 18 | Component-based user interface |
+| Build Tool | Vite | Frontend development and build |
+| Programming Language | TypeScript | Type-safe frontend development |
+| Styling | Tailwind CSS | Responsive UI styling |
+| State Management | Zustand | Centralized frontend state management |
+| Charting | TradingView Lightweight Charts | Stock market chart visualization |
+| Icons | Lucide React | Interface icons |
+| Backend | FastAPI | Backend services and API handling |
+| Database | PostgreSQL | Persistent application data |
+| Real-Time Communication | WebSockets | Live market updates |
+| Frontend Deployment | Vercel | Frontend hosting |
+
+### Technology Architecture
+
+```mermaid
+flowchart TB
+    A["GENESIS 2026"]
+
+    subgraph FRONTEND["Frontend Development"]
+        B["React 18"]
+        C["Vite + TypeScript"]
+        D["Tailwind CSS"]
+        E["Zustand"]
+        F["TradingView Lightweight Charts"]
+        G["Lucide React"]
+    end
+
+    subgraph BACKEND["Backend Development"]
+        H["FastAPI"]
+        I["WebSocket Communication"]
+    end
+
+    subgraph STORAGE["Data Storage"]
+        J[("PostgreSQL")]
+    end
+
+    subgraph DEPLOY["Deployment"]
+        K["Vercel — Frontend"]
+    end
+
+    A --> FRONTEND
+    A --> BACKEND
+    A --> STORAGE
+    A --> DEPLOY
+
+    B --- C
+    B --- D
+    B --- E
+    B --- F
+    B --- G
+
+    FRONTEND <--> H
+    H <--> J
+    H <--> I
+    FRONTEND --> K
+
+    classDef root fill:#102A43,stroke:#60A5FA,color:#FFFFFF,stroke-width:2px
+    classDef frontend fill:#123B65,stroke:#38BDF8,color:#FFFFFF,stroke-width:1.5px
+    classDef backend fill:#172554,stroke:#3B82F6,color:#FFFFFF,stroke-width:1.5px
+    classDef storage fill:#1E3A8A,stroke:#93C5FD,color:#FFFFFF,stroke-width:2px
+    classDef deployment fill:#075985,stroke:#7DD3FC,color:#FFFFFF,stroke-width:2px
+
+    class A root
+    class B,C,D,E,F,G frontend
+    class H,I backend
+    class J storage
+    class K deployment
+
+    style FRONTEND fill:#0B1F36,stroke:#38BDF8,stroke-width:2px,color:#E0F2FE
+    style BACKEND fill:#111D3B,stroke:#3B82F6,stroke-width:2px,color:#DBEAFE
+    style STORAGE fill:#102A56,stroke:#60A5FA,stroke-width:2px,color:#DBEAFE
+    style DEPLOY fill:#0C354F,stroke:#22D3EE,stroke-width:2px,color:#CFFAFE
+```
+
+### Why This Stack?
+
+- **Interactive Frontend:** React and TypeScript provide a structured foundation for building reusable interface components.
+- **Responsive Development:** Tailwind CSS supports consistent styling across desktop, tablet, and mobile devices.
+- **Efficient State Management:** Zustand manages shared application state across trading and portfolio components.
+- **Market Visualization:** TradingView Lightweight Charts provides interactive financial charting.
+- **Backend Processing:** FastAPI handles application services and backend communication.
+- **Persistent Storage:** PostgreSQL stores application records and trading-related information.
+- **Real-Time Updates:** WebSockets facilitate live communication between the backend and connected frontend clients.
+
+**Deployment:** The frontend is hosted on Vercel. Backend hosting is managed separately.
