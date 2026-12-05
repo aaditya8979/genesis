@@ -729,4 +729,4 @@ The project brings together modern frontend technologies, backend services, pers
 
 **Learn. Trade. Compete.**
 
-GENESIS 2026 — Experience the market. Master the strategy.
+GENESIS 2026 — Experience the market, Master the strategy.
