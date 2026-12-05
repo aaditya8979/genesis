@@ -2,7 +2,7 @@
 
 GENESIS 2026 is a virtual stock market simulation where participants experience the excitement of stock trading using virtual money. Players can explore companies, track market movements, buy and sell stocks, manage their portfolios, and compete with other participants.
 
-## 🎯 How to Play
+##  How to Play
 
 1. **Login** – Enter the game using your registered credentials.
 2. **Get Virtual Capital** – Start with ₹25,000 in virtual money.
@@ -11,7 +11,7 @@ GENESIS 2026 is a virtual stock market simulation where participants experience 
 5. **Manage Your Portfolio** – Track holdings, available cash, profit and loss.
 6. **Compete** – Compare your portfolio performance on the live leaderboard.
 
-## ✨ Key Features
+##  Key Features
 
 - **Virtual Trading:** Trade without using real money.
 - **Live Market Updates:** Follow changing stock prices.
@@ -21,7 +21,7 @@ GENESIS 2026 is a virtual stock market simulation where participants experience 
 - **Live Leaderboard:** Compare performance with other participants.
 - **Admin-Controlled Market Events:** Market scenarios and price movements can be managed during the simulation.
 
-## 🔄 Game Flow
+##  Game Flow
 
 ```mermaid
 flowchart TD
@@ -53,7 +53,7 @@ flowchart TD
 - **Real-Time Updates:** WebSockets
 - **Deployment:** Vercel and backend hosting infrastructure
 
-## 📌 Important Note
+##  Important Note
 
 GENESIS 2026 is an educational stock market simulation. All trading activities use virtual money and do not involve real financial transactions.
 
