@@ -43,7 +43,7 @@ flowchart TD
     class I final
 ```
 
-## 🛠️ Technology Stack
+##  Technology Stack
 
 - **Frontend:** React, Vite, TypeScript, Tailwind CSS
 - **Backend:** FastAPI
